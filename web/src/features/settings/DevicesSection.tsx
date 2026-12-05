@@ -87,7 +87,10 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
             terminalScope: device.terminalScope,
             deferRestart: false,
           }),
-        notifyChanged,
+        () => {
+          notifyChanged()
+          toast(nextMonitoring ? `已为「${device.name}」开启状态采集` : `「${device.name}」已切换为仅管理模式`)
+        },
       )
     } catch (error) {
       setActionError(errorMessage(error, nextMonitoring ? '开启状态采集失败' : '关闭状态采集失败'))
@@ -102,15 +105,23 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
 
   const confirmDelete = async () => {
     if (!deleteTarget || deleteInput.trim() !== deleteTarget.name) return
+    const targetName = deleteTarget.name
     setDeleting(true)
     setDeleteError(null)
+    let returnedCleanup: RouterOSCleanup | null = null
     try {
       await restartGate.run(async (): Promise<MutationResult> => {
         const result = await deleteDevice(deleteTarget.id, deleteInput.trim())
-        if (result.cleanup) storePendingCleanup(result.cleanup)
+        if (result.cleanup) {
+          returnedCleanup = result.cleanup
+          if (result.restarting) storePendingCleanup(result.cleanup)
+        }
         return result
-      }, notifyChanged)
-      // Restarting path reloads the page; the non-restarting fallback closes here.
+      }, () => {
+        notifyChanged()
+        if (returnedCleanup) setCleanup(returnedCleanup)
+        toast(`设备「${targetName}」已删除`)
+      })
       setDeleteTarget(null)
       setDeleteInput('')
       setDeleting(false)
@@ -121,7 +132,12 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
     }
   }
 
-  const savedVia = (action: () => Promise<MutationResult>) => restartGate.run(action, notifyChanged)
+  const savedVia = (action: () => Promise<MutationResult>) =>
+    restartGate.run(action, () => {
+      notifyChanged()
+      setMode({ kind: 'list' })
+      toast('设备配置已生效')
+    })
 
   if (mode.kind === 'edit') {
     return (

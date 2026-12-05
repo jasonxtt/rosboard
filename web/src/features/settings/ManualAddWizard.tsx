@@ -203,7 +203,8 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy 
     }
     try {
       await onSaved(() => (device ? updateDevice(device.id, payload) : createDevice(payload)))
-      // Success path restarts the panel and reloads the page.
+      setVerification(null)
+      setSaving(false)
     } catch (saveError) {
       if (saveError instanceof ApiError && saveError.code === 'verification_required') {
         setDialogError('检测结果已过期，请返回重新检测。')

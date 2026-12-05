@@ -77,6 +77,21 @@ func (s *Server) StartContainerWorkers(ctx context.Context, allowed func(context
 				return
 			}
 		}
+		s.containerCtxMu.Lock()
+		s.containerCtx = ctx
+		s.containerCtxMu.Unlock()
 		s.containers.StartImageWorkers(ctx, s.configSnapshot().Devices)
 	}()
+}
+
+// StartContainerWorkersFor launches container cleanup workers for a newly added
+// or enabled device after initial process activation has completed.
+func (s *Server) StartContainerWorkersFor(device config.DeviceConfig) {
+	s.containerCtxMu.RLock()
+	ctx := s.containerCtx
+	s.containerCtxMu.RUnlock()
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	s.containers.StartImageWorkers(ctx, []config.DeviceConfig{device})
 }

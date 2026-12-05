@@ -31,8 +31,8 @@ export function CollectionForm({ settings, restartGate }: CollectionFormProps) {
     setSaving(true)
     setError(null)
     try {
-      await restartGate.run(() => saveCollectionSettings(draft), () => toast('采集设置已保存'))
-      // Restarting path reloads the page.
+      await restartGate.run(() => saveCollectionSettings(draft), () => toast('采集设置已保存并立即生效'))
+      setSaving(false)
     } catch (saveError) {
       setError(errorMessage(saveError, '采集设置保存失败'))
       setSaving(false)
@@ -71,7 +71,7 @@ export function CollectionForm({ settings, restartGate }: CollectionFormProps) {
       ) : null}
       <div className="form-actions">
         <Button type="submit" variant="primary" disabled={saving || restartGate.waiting} loading={saving}>
-          {saving ? '保存中…' : '保存并重启采集'}
+          {saving ? '保存中…' : '保存采集设置'}
         </Button>
       </div>
     </form>

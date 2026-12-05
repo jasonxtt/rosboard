@@ -94,7 +94,8 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
           deferRestart: false,
         }),
       )
-      // Success path restarts the panel and reloads the page.
+      setReplaceOpen(false)
+      setReplaceBusy(false)
     } catch (error) {
       setReplaceError(errorMessage(error, '更换账号失败'))
       setReplaceBusy(false)
@@ -106,7 +107,8 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
     setClearError(null)
     try {
       await onRestarting(() => deleteDeviceAccount(device.id))
-      // Success path restarts the panel and reloads the page.
+      setClearOpen(false)
+      setClearBusy(false)
     } catch (error) {
       setClearError(errorMessage(error, '删除设备账号失败'))
       setClearBusy(false)
@@ -126,11 +128,12 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
     setManualError(null)
     try {
       // 后端会以新凭据实际连接验证（prepareDevice 的 legacy verify path），
-      // 保存成功即生效并重启面板。
+      // 保存成功即热更新生效。
       await onRestarting(() =>
         updateDevice(device.id, {
           name: device.name,
-          enabled: device.enabled,
+          enabled: true,
+          monitoringEnabled: device.monitoringEnabled,
           scheme: device.scheme,
           host: device.host,
           port: device.port,
@@ -143,7 +146,8 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
           deferRestart: false,
         }),
       )
-      // Success path restarts the panel and reloads the page.
+      setManualOpen(false)
+      setManualBusy(false)
     } catch (error) {
       setManualError(errorMessage(error, '账号更换失败'))
       setManualBusy(false)
@@ -216,7 +220,7 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
       </div>
 
       <Modal open={manualOpen} persistent onClose={manualBusy ? () => undefined : () => setManualOpen(false)} title="手动更换账号">
-        <p className="faint">直接填写 RouterOS 上已存在的账号与密码。保存时后端会实际连接验证，凭据正确才会保存并重启面板；验证失败不会改动现有配置。</p>
+        <p className="faint">直接填写 RouterOS 上已存在的账号与密码。保存时后端会实际连接验证，凭据正确才会保存并立即生效；验证失败不会改动现有配置。</p>
         <div className="form-grid">
           <Field label="REST 用户名">
             <Input value={manualUsername} onChange={setManualUsername} autoComplete="username" disabled={manualBusy} required />
@@ -254,7 +258,7 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
             取消
           </Button>
           <Button variant="primary" disabled={!manualUsername.trim() || !manualPassword || manualBusy} loading={manualBusy} onClick={() => void saveManual()}>
-            {manualBusy ? '正在验证并保存…' : '保存并重启'}
+            {manualBusy ? '正在验证并保存…' : '验证并保存'}
           </Button>
         </div>
       </Modal>

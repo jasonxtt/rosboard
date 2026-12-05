@@ -621,14 +621,15 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 	}
 
 	deferRestart := payload.DeferRestart && !payload.CompleteOnboarding
+	restarting := false
 	if !deferRestart {
-		s.scheduleRestart()
+		restarting = s.applyDeviceRuntime(deviceID)
 	}
 
 	writer.Header().Set("Cache-Control", "no-store")
 	writeJSON(writer, http.StatusCreated, completeProvisioningResponse{
 		ID:         deviceID,
-		Restarting: !deferRestart && s.restart != nil,
+		Restarting: restarting,
 		Identity: func() *routeros.VerificationIdentity {
 			if strings.TrimSpace(payload.VerificationToken) != "" {
 				return nil

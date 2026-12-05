@@ -81,12 +81,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	var manager *service.MonitorManager
-	if cfg.RouterOSConfigured() {
-		manager, err = service.NewMonitorManager(cfg, storage, logger)
-		if err != nil {
-			log.Fatalf("open monitor stores: %v", err)
-		}
+	manager, err := service.NewMonitorManager(cfg, storage, logger)
+	if err != nil {
+		log.Fatalf("open monitor stores: %v", err)
 	}
 	if !cfg.RouterOSConfigured() {
 		logger.Print("routeros is not configured, serving setup UI")
@@ -106,6 +103,37 @@ func main() {
 		log.Fatalf("assemble policy runtimes: %v", err)
 	}
 	apiServer := api.NewServerWithPolicyManager(cfg, manager, storage, assets, cancel, policyManager)
+	apiServer.SetRuntimeSync(&api.RuntimeSync{
+		SyncDevice: func(nextCfg config.Config, device config.DeviceConfig) error {
+			if err := manager.ReconcileDevice(nextCfg, device); err != nil {
+				return err
+			}
+			if err := syncDevicePolicyRuntime(device, storage, manager, policyManager, updater.WaitForCommit); err != nil {
+				return err
+			}
+			if device.Enabled && !device.Archived {
+				apiServer.StartContainerWorkersFor(device)
+			}
+			return nil
+		},
+		RemoveDevice: func(deviceID string) {
+			manager.RemoveDevice(deviceID)
+			policyManager.UnregisterApplier(deviceID)
+		},
+		SyncCollection: func(nextCfg config.Config) error {
+			return manager.ReloadCollection(nextCfg)
+		},
+		SyncRecognition: func(nextCfg config.Config, deviceIDs []string) error {
+			for _, id := range deviceIDs {
+				if device, ok := nextCfg.Device(id); ok {
+					if err := manager.ReconcileDevice(nextCfg, device); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	})
 	apiServer.SetDiagnosticLogSource(logBuffer)
 
 	apiServer.SetUpdater(updater)

@@ -81,6 +81,18 @@ func (m *Monitor) SetApplicationResolver(resolver *ApplicationResolver) {
 	m.applicationResolver = resolver
 }
 
+// SeedSnapshot initializes the monitor's in-memory snapshot from a previous
+// instance during a hot-reload so UI callers never flash empty while the first
+// fresh poll is in flight.
+func (m *Monitor) SeedSnapshot(snapshot model.DashboardSnapshot) {
+	if snapshot.Overview.UpdatedAt.IsZero() {
+		return
+	}
+	m.mu.Lock()
+	m.snapshot = snapshot
+	m.mu.Unlock()
+}
+
 func (m *Monitor) ViewerHeartbeat() time.Time {
 	activeUntil, becameActive := m.markViewerActive(time.Now())
 	if becameActive {

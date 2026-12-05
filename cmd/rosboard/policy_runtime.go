@@ -21,32 +21,42 @@ import (
 // RouterOS REST credentials as monitoring.
 func assemblePolicyRuntimes(cfg config.Config, storage *store.Store, monitorManager *service.MonitorManager, manager *policyv2.Manager, beforeWrite func(context.Context) error) error {
 	for _, device := range cfg.Devices {
-		if !device.Enabled || device.Archived || strings.TrimSpace(device.RouterOS.Username) == "" || device.RouterOS.Password == "" {
-			continue
-		}
-		deviceStore, err := storage.OpenDevice(device.ID)
-		if err != nil {
-			return err
-		}
-		repo := deviceStore.PolicyRepository()
-		reader := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
-		mutation := routeros.NewMutationClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
-		mutation.SetWriteGate(beforeWrite)
-		applier := &policyv2.Applier{
-			Mutation:                      mutation,
-			Reader:                        reader,
-			Repo:                          repo,
-			Access:                        deviceStore.AccessRepository(),
-			Terminals:                     accessTerminalResolver(monitorManager, device.ID),
-			Scope:                         accessScopeResolver(monitorManager, device.ID),
-			Refresh:                       policySourceRefresher(policy.NewSourceFetcher(policy.FetcherOptions{}), device.ID),
-			SkipBackgroundAccessReconcile: !device.CollectEnabled(),
-		}
-		if err := manager.RegisterApplier(device.ID, applier); err != nil {
+		if err := syncDevicePolicyRuntime(device, storage, monitorManager, manager, beforeWrite); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// syncDevicePolicyRuntime registers, updates, or unregisters a single device's
+// policy v2 runtime applier in place without restarting the panel.
+func syncDevicePolicyRuntime(device config.DeviceConfig, storage *store.Store, monitorManager *service.MonitorManager, manager *policyv2.Manager, beforeWrite func(context.Context) error) error {
+	if manager == nil {
+		return nil
+	}
+	if !device.Enabled || device.Archived || strings.TrimSpace(device.RouterOS.Username) == "" || device.RouterOS.Password == "" {
+		manager.UnregisterApplier(device.ID)
+		return nil
+	}
+	deviceStore, err := storage.OpenDevice(device.ID)
+	if err != nil {
+		return err
+	}
+	repo := deviceStore.PolicyRepository()
+	reader := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
+	mutation := routeros.NewMutationClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
+	mutation.SetWriteGate(beforeWrite)
+	applier := &policyv2.Applier{
+		Mutation:                      mutation,
+		Reader:                        reader,
+		Repo:                          repo,
+		Access:                        deviceStore.AccessRepository(),
+		Terminals:                     accessTerminalResolver(monitorManager, device.ID),
+		Scope:                         accessScopeResolver(monitorManager, device.ID),
+		Refresh:                       policySourceRefresher(policy.NewSourceFetcher(policy.FetcherOptions{}), device.ID),
+		SkipBackgroundAccessReconcile: !device.CollectEnabled(),
+	}
+	return manager.RegisterApplier(device.ID, applier)
 }
 
 func accessTerminalResolver(manager *service.MonitorManager, deviceID string) policyv2.TerminalResolver {

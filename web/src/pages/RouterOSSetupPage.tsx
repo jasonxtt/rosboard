@@ -233,7 +233,7 @@ export default function RouterOSSetupPage({ onComplete }: { onComplete: () => vo
               </span>
               <span className="choice-text">
                 <strong>{busy === 'skip' ? '正在进入…' : hasDevices ? '进入面板' : '暂不添加，直接进入面板'}</strong>
-                <small>{hasDevices ? '完成初始化并重启采集服务' : '稍后可在「面板设置 · 设备管理」中添加 RouterOS'}</small>
+                <small>{hasDevices ? '完成初始化并立即启动采集服务' : '稍后可在「面板设置 · 设备管理」中添加 RouterOS'}</small>
               </span>
             </button>
           </div>

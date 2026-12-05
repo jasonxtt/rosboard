@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -67,6 +68,80 @@ type Server struct {
 	deepDiagnostics   map[string]bool
 	deepReports       map[string]diagnostics.DeepReport
 	diagnosticLogs    diagnostics.LogSource
+	runtimeSync       *RuntimeSync
+	containerCtxMu    sync.RWMutex
+	containerCtx      context.Context
+}
+
+// RuntimeSync applies configuration mutations to live in-process runtimes
+// (monitors, MosDNS synchronizers, policy appliers, container workers) so
+// routine settings changes take effect immediately without restarting.
+type RuntimeSync struct {
+	SyncDevice      func(cfg config.Config, device config.DeviceConfig) error
+	RemoveDevice    func(deviceID string)
+	SyncCollection  func(cfg config.Config) error
+	SyncRecognition func(cfg config.Config, deviceIDs []string) error
+}
+
+func (s *Server) SetRuntimeSync(sync *RuntimeSync) {
+	s.runtimeSync = sync
+}
+
+func (s *Server) applyDeviceRuntime(deviceID string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncDevice != nil {
+		cfg := s.configSnapshot()
+		if device, ok := cfg.Device(deviceID); ok {
+			if err := s.runtimeSync.SyncDevice(cfg, device); err == nil {
+				return false
+			}
+		} else if s.runtimeSync.RemoveDevice != nil {
+			s.runtimeSync.RemoveDevice(deviceID)
+			return false
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyRemoveDeviceRuntime(deviceID string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.RemoveDevice != nil {
+		s.runtimeSync.RemoveDevice(deviceID)
+		return false
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyCollectionRuntime() bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncCollection != nil {
+		if err := s.runtimeSync.SyncCollection(s.configSnapshot()); err == nil {
+			return false
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyRecognitionRuntime(deviceIDs []string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncRecognition != nil {
+		if err := s.runtimeSync.SyncRecognition(s.configSnapshot(), deviceIDs); err == nil {
+			return false
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
 }
 
 func NewServer(cfg config.Config, monitor *service.Monitor, assets fs.FS) *Server {
@@ -822,10 +897,11 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 				return
 			}
 		}
+		restarting := false
 		if !deferRestart {
-			s.scheduleRestart()
+			restarting = s.applyDeviceRuntime(device.ID)
 		}
-		writeJSON(writer, http.StatusCreated, map[string]any{"id": device.ID, "restarting": !deferRestart && s.restart != nil})
+		writeJSON(writer, http.StatusCreated, map[string]any{"id": device.ID, "restarting": restarting})
 		return
 	}
 
@@ -922,8 +998,8 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeAPIError(writer, http.StatusNotFound, "device_not_found", "device not found")
 			return
 		}
-		s.scheduleRestart()
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+		restarting := s.applyDeviceRuntime(deviceID)
+		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 		return
 	case request.Method == http.MethodPut && action == "":
 		var payload deviceSettingsRequest
@@ -1051,6 +1127,9 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusServiceUnavailable, "device data store is unavailable")
 			return
 		}
+		if s.runtimeSync != nil && s.runtimeSync.RemoveDevice != nil {
+			s.runtimeSync.RemoveDevice(deviceID)
+		}
 		if err := s.store.PurgeDevice(request.Context(), deviceID); err != nil {
 			writeError(writer, http.StatusInternalServerError, "failed to purge device data")
 			return
@@ -1070,13 +1149,20 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusInternalServerError, "device data was purged but settings cleanup failed")
 			return
 		}
+		restarting := s.applyRemoveDeviceRuntime(deviceID)
+		response := map[string]any{"ok": true, "restarting": restarting}
+		if cleanup != nil {
+			response["cleanup"] = cleanup
+		}
+		writeJSON(writer, http.StatusOK, response)
+		return
 	default:
 		writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
-	s.scheduleRestart()
-	response := map[string]any{"ok": true, "restarting": s.restart != nil}
+	restarting := s.applyDeviceRuntime(deviceID)
+	response := map[string]any{"ok": true, "restarting": restarting}
 	if cleanup != nil {
 		response["cleanup"] = cleanup
 	}
@@ -1182,8 +1268,8 @@ func (s *Server) serveCollectionSettings(writer http.ResponseWriter, request *ht
 		return
 	}
 
-	s.scheduleRestart()
-	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+	restarting := s.applyCollectionRuntime()
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 }
 
 func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *http.Request) {
@@ -1251,8 +1337,12 @@ func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *h
 		return
 	}
 
-	s.scheduleRestart()
-	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+	updatedIDs := make([]string, 0, len(recognition))
+	for id := range recognition {
+		updatedIDs = append(updatedIDs, id)
+	}
+	restarting := s.applyRecognitionRuntime(updatedIDs)
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 }
 
 func (s *Server) serveRestart(writer http.ResponseWriter, request *http.Request) {

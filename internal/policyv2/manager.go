@@ -122,6 +122,8 @@ func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	}
 	m.mu.Lock()
 	m.appliers[deviceID] = applier
+	delete(m.plans, deviceID)
+	delete(m.followUpTargets, deviceID)
 	m.mu.Unlock()
 	if state, err := applier.Repo.GetDeviceState(context.Background()); err == nil && state.Job.ID != "" && !state.Job.Terminal() {
 		state.Job.State = "failed"
@@ -131,6 +133,21 @@ func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 		_ = applier.Repo.SaveApplyJob(context.Background(), state.Job)
 	}
 	return nil
+}
+
+func (m *Manager) UnregisterApplier(deviceID string) {
+	if m == nil {
+		return
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.appliers, deviceID)
+	delete(m.plans, deviceID)
+	delete(m.followUpTargets, deviceID)
+	m.mu.Unlock()
 }
 
 func (m *Manager) ApplierFor(deviceID string) *Applier {

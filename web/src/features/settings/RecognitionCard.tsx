@@ -102,9 +102,9 @@ export function RecognitionCard({ deviceId, deviceName, restartGate }: Recogniti
               },
             },
           ]),
-        () => toast('识别设置已保存'),
+        () => toast('识别设置已保存并立即生效'),
       )
-      // Restarting path reloads the page.
+      setSaving(false)
     } catch (error) {
       setSaveError(errorMessage(error, '识别设置保存失败'))
       setSaving(false)
@@ -227,7 +227,7 @@ export function RecognitionCard({ deviceId, deviceName, restartGate }: Recogniti
       ) : null}
       <div className="form-actions">
         <Button type="submit" variant="primary" disabled={saving || restartGate.waiting} loading={saving}>
-          {saving ? '保存中…' : '保存并重启识别服务'}
+          {saving ? '保存中…' : '保存识别设置'}
         </Button>
       </div>
     </form>

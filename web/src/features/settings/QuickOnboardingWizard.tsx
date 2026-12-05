@@ -150,7 +150,8 @@ export function QuickOnboardingWizard({ onSaved, busy }: QuickOnboardingWizardPr
           deferRestart: false,
         }),
       )
-      // Success path restarts the panel and reloads the page.
+      setVerification(null)
+      setSaving(false)
     } catch (saveError) {
       if (saveError instanceof ApiError && saveError.code === 'provisioning_expired') {
         handleExpired()
