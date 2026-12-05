@@ -104,21 +104,33 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       // storage unavailable — session-only selection
     }
   }, [])
-  const effectiveDeviceId = available.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : (available[0]?.id ?? '')
+  const effectiveDevice = available.find((device) => device.id === selectedDeviceId) ?? available[0] ?? null
+  const effectiveDeviceId = effectiveDevice?.id ?? ''
+  const effectiveDeviceMonitoring = Boolean(effectiveDevice?.monitoringEnabled)
+  const hasMonitoredDevice = available.some((device) => device.monitoringEnabled)
+
+  // Clear stale alerts/warnings when switching to a management-only device.
+  useEffect(() => {
+    if (!effectiveDeviceMonitoring) {
+      setAlerts([])
+      setWarnings([])
+    }
+  }, [effectiveDeviceId, effectiveDeviceMonitoring])
 
   // Keep the backend's fast polling alive while anyone watches (§12).
   usePolling(
     useCallback(() => {
+      if (!hasMonitoredDevice) return
       void apiPost('/api/viewer-heartbeat').catch(() => undefined)
-    }, []),
+    }, [hasMonitoredDevice]),
     HEARTBEAT_MS,
-    [],
+    [hasMonitoredDevice],
   )
 
   // Shell-level dashboard summary: alerts for the bell, warnings for the bar.
   usePolling(
     useCallback(() => {
-      if (!effectiveDeviceId) return
+      if (!effectiveDeviceId || !effectiveDeviceMonitoring) return
       void apiGet(scoped('/api/dashboard', effectiveDeviceId), parseDashboard)
         .then((dashboard) => {
           setAlerts(dashboard.alerts)
@@ -127,9 +139,9 @@ export function ShellProvider({ children }: { children: ReactNode }) {
         .catch(() => {
           // Keep the last good summary rather than flashing the bar/bell empty.
         })
-    }, [effectiveDeviceId]),
+    }, [effectiveDeviceId, effectiveDeviceMonitoring]),
     refreshMs,
-    [effectiveDeviceId, reloadNonce],
+    [effectiveDeviceId, effectiveDeviceMonitoring, reloadNonce],
   )
 
   const value = useMemo<ShellContextValue>(

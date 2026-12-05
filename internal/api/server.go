@@ -398,6 +398,13 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		if errors.Is(monitorErr, service.ErrDeviceUnavailable) {
+			requestedID := strings.TrimSpace(request.URL.Query().Get("device"))
+			if requestedID != "" {
+				if dev, ok := s.configSnapshot().Device(requestedID); ok && dev.ManagedEnabled() && !dev.MonitoringFlag() {
+					writeAPIError(writer, http.StatusServiceUnavailable, "monitoring_disabled", "该设备处于仅管理模式，未开启状态采集")
+					return
+				}
+			}
 			writeError(writer, http.StatusServiceUnavailable, monitorErr.Error())
 			return
 		}
@@ -509,6 +516,7 @@ type settingsDevice struct {
 	ID                string                       `json:"id"`
 	Name              string                       `json:"name"`
 	Enabled           bool                         `json:"enabled"`
+	MonitoringEnabled bool                         `json:"monitoringEnabled"`
 	Archived          bool                         `json:"archived"`
 	Scheme            string                       `json:"scheme"`
 	Host              string                       `json:"host"`
@@ -587,7 +595,7 @@ func (s *Server) settingsResponse() settingsResponse {
 		deviceScheme, deviceHost, devicePort := routerOSConnectionParts(device.RouterOS.BaseURL)
 		_, cleanupAvailable := managedRouterOSAccount(device)
 		devices = append(devices, settingsDevice{
-			ID: device.ID, Name: device.Name, Enabled: device.Enabled, Archived: device.Archived,
+			ID: device.ID, Name: device.Name, Enabled: device.Enabled, MonitoringEnabled: device.MonitoringFlag(), Archived: device.Archived,
 			Scheme: deviceScheme, Host: deviceHost, Port: devicePort, Username: device.RouterOS.Username,
 			PasswordSet:       strings.TrimSpace(device.RouterOS.Password) != "",
 			CleanupAvailable:  cleanupAvailable,
@@ -652,7 +660,7 @@ func (s *Server) deviceProtocolAnalysisEnabled(request *http.Request) bool {
 	deviceID := strings.TrimSpace(request.URL.Query().Get("device"))
 	if deviceID == "" {
 		for _, device := range cfg.Devices {
-			if device.Enabled && !device.Archived && device.RouterOS.Configured() {
+			if device.CollectEnabled() {
 				deviceID = device.ID
 				break
 			}
@@ -690,7 +698,7 @@ func (s *Server) deviceStatuses(includeArchived bool) []service.DeviceStatus {
 		if device.Archived && !includeArchived {
 			continue
 		}
-		status := service.DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, Archived: device.Archived}
+		status := service.DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, MonitoringEnabled: device.MonitoringFlag(), Archived: device.Archived}
 		if s.monitor != nil && device.ID == config.DefaultDeviceID {
 			overview := s.monitor.Snapshot().Overview
 			status.Healthy = true
@@ -746,6 +754,7 @@ type recognitionDeviceMosDNS struct {
 type deviceSettingsRequest struct {
 	Name               string                     `json:"name"`
 	Enabled            bool                       `json:"enabled"`
+	MonitoringEnabled  *bool                      `json:"monitoringEnabled,omitempty"`
 	Scheme             string                     `json:"scheme"`
 	Host               string                     `json:"host"`
 	Port               int                        `json:"port"`
@@ -895,6 +904,7 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 					continue
 				}
 				next.Devices[index].Enabled = false
+				next.Devices[index].MonitoringEnabled = config.BoolPtr(false)
 				next.Devices[index].RouterOS.Username = ""
 				next.Devices[index].RouterOS.Password = ""
 				next.Devices[index].ManagedAccount = nil

@@ -60,9 +60,21 @@ func (s *Server) prepareDevice(ctx context.Context, id string, payload deviceSet
 		return config.DeviceConfig{}, false, err
 	}
 
+	var monitoringEnabled *bool
+	if payload.MonitoringEnabled != nil {
+		monitoringEnabled = config.BoolPtr(*payload.MonitoringEnabled)
+	} else if existing != nil && existing.MonitoringEnabled != nil {
+		monitoringEnabled = config.BoolPtr(*existing.MonitoringEnabled)
+	}
+	effectiveMonitoring := payload.Enabled
+	if monitoringEnabled != nil {
+		effectiveMonitoring = payload.Enabled && *monitoringEnabled
+	}
+
 	connectionChanged := existing == nil || existing.RouterOS.BaseURL != baseURL || existing.RouterOS.Username != username || existing.RouterOS.Password != password
 	allowed := make(map[string]struct{})
 	consumeTicket := false
+	skipInterfaceValidation := false
 	var verifiedTicket verificationTicket
 	if strings.TrimSpace(payload.VerificationToken) != "" {
 		ticket, err := s.tickets.validate(payload.VerificationToken, connectionFingerprint(baseURL, username, password))
@@ -89,6 +101,10 @@ func (s *Server) prepareDevice(ctx context.Context, id string, payload deviceSet
 				allowed[name] = struct{}{}
 			}
 		}
+	} else if !effectiveMonitoring {
+		// Turning monitoring off or saving a management-only device without
+		// connection changes should not fail if the router is temporarily offline.
+		skipInterfaceValidation = true
 	} else {
 		verifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -102,26 +118,32 @@ func (s *Server) prepareDevice(ctx context.Context, id string, payload deviceSet
 			}
 		}
 	}
-	if err := validateTrafficScopeInterfaces(trafficScope, allowed); err != nil {
-		return config.DeviceConfig{}, false, err
+	if !skipInterfaceValidation {
+		if err := validateTrafficScopeInterfaces(trafficScope, allowed); err != nil {
+			return config.DeviceConfig{}, false, err
+		}
 	}
 	interfaces := []string{}
 	legacyTraffic := len(cleanStrings(payload.TrafficInterfaces)) > 0 && !strings.EqualFold(trafficScope.Mode, "auto")
 	if legacyTraffic {
-		interfaces, err = validateSelectedInterfaces(payload.TrafficInterfaces, allowed)
-		if err != nil {
-			return config.DeviceConfig{}, false, err
-		}
-		trafficCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if err := routeros.NewClient(baseURL, username, password).VerifyTrafficInterfaces(trafficCtx, interfaces); err != nil {
-			return config.DeviceConfig{}, false, err
+		if skipInterfaceValidation {
+			interfaces = cleanStrings(payload.TrafficInterfaces)
+		} else {
+			interfaces, err = validateSelectedInterfaces(payload.TrafficInterfaces, allowed)
+			if err != nil {
+				return config.DeviceConfig{}, false, err
+			}
+			trafficCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			if err := routeros.NewClient(baseURL, username, password).VerifyTrafficInterfaces(trafficCtx, interfaces); err != nil {
+				return config.DeviceConfig{}, false, err
+			}
 		}
 	}
 	if !legacyTraffic {
 		// Automatic results are runtime-only; persist rules, not selected names.
 		trafficScope.Mode = "auto"
-		if consumeTicket && len(trafficScope.IncludeInterfaces) == 0 {
+		if effectiveMonitoring && consumeTicket && len(trafficScope.IncludeInterfaces) == 0 {
 			_, preview := service.PreviewScopes(config.RouterOSConfig{TrafficScope: trafficScope, TerminalScope: scope}, verifiedTicket.topology)
 			if len(preview.Interfaces) == 0 {
 				return config.DeviceConfig{}, false, errors.New("unable to identify an ISP traffic interface; add a traffic-scope include interface")
@@ -156,7 +178,7 @@ func (s *Server) prepareDevice(ctx context.Context, id string, payload deviceSet
 	}
 
 	device := config.DeviceConfig{
-		ID: id, Name: name, Enabled: payload.Enabled,
+		ID: id, Name: name, Enabled: payload.Enabled, MonitoringEnabled: monitoringEnabled,
 		RouterOS: config.RouterOSConfig{
 			BaseURL: baseURL, Username: username, Password: password,
 			TrafficInterfaces: interfaces, TrafficScope: trafficScope, TerminalCIDRs: cidrs, TerminalScope: scope,

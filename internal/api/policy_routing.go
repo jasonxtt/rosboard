@@ -174,8 +174,13 @@ func (s *Server) servePolicyOverview(writer http.ResponseWriter, request *http.R
 	}
 
 	writePolicyJSON(writer, http.StatusOK, map[string]any{
-		"device":         map[string]any{"id": device.device.ID, "name": device.device.Name, "enabled": device.device.Enabled},
-		"account":        account,
+		"device": map[string]any{
+			"id":                device.device.ID,
+			"name":              device.device.Name,
+			"enabled":           device.device.Enabled,
+			"monitoringEnabled": device.device.MonitoringFlag(),
+		},
+		"account": account,
 		"setup":          map[string]any{"state": setupState},
 		"trafficIngress": decodeJSONObject(state.TrafficIngress),
 		"egresses":       egressResult,

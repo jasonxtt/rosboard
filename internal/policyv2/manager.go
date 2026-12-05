@@ -70,6 +70,9 @@ type Applier struct {
 	Terminals TerminalResolver
 	Scope     ScopeResolver
 	Refresh   SourceRefresher
+	// SkipBackgroundAccessReconcile prevents periodic background access
+	// reconciliation on management-only devices that have monitoring disabled.
+	SkipBackgroundAccessReconcile bool
 }
 
 type PlanOptions struct {
@@ -1247,7 +1250,7 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 	m.mu.RLock()
 	deviceIDs := make([]string, 0, len(m.appliers))
 	for deviceID, applier := range m.appliers {
-		if applier.Access != nil {
+		if applier.Access != nil && !applier.SkipBackgroundAccessReconcile {
 			deviceIDs = append(deviceIDs, deviceID)
 		}
 	}

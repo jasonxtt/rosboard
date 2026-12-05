@@ -5,10 +5,13 @@ import type { DeviceStatus } from '../../lib/types'
 import type { SettingsDevice } from './api'
 import { AccountBadge } from './AccountBadge'
 
-type DeviceRowStatus = { tone: 'ok' | 'warn' | 'err' | 'neutral'; label: string }
+type DeviceRowStatus = { tone: 'ok' | 'warn' | 'err' | 'neutral' | 'accent'; label: string }
 
 function deviceRowStatus(device: SettingsDevice, statuses: DeviceStatus[]): DeviceRowStatus {
-  if (!device.enabled) return { tone: 'neutral', label: '已停用' }
+  if (!device.enabled) {
+    return device.passwordSet ? { tone: 'neutral', label: '已停用' } : { tone: 'neutral', label: '未配置账号' }
+  }
+  if (!device.monitoringEnabled) return { tone: 'accent', label: '仅管理' }
   const status = statuses.find((item) => item.id === device.id)
   if (status?.error) return { tone: 'err', label: '连接异常' }
   if (status?.healthy) return { tone: 'ok', label: '在线' }
@@ -70,7 +73,20 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onArchiv
       {devices.map((device) => {
         const status = deviceRowStatus(device, statuses)
         const runtime = statuses.find((item) => item.id === device.id)
-        const meta = [runtime?.routerName, runtime?.version].filter(Boolean).join(' · ')
+        const collecting = device.enabled && device.monitoringEnabled
+        const meta = collecting
+          ? [runtime?.routerName, runtime?.version].filter(Boolean).join(' · ')
+          : device.enabled
+            ? '仅按需管理 · 不采集实时状态'
+            : device.passwordSet
+              ? '已停用'
+              : '请编辑并重新配置接入账号'
+        const toggleDisabled = busy || (!device.enabled && !device.passwordSet)
+        const toggleTip = !device.enabled && !device.passwordSet
+          ? '请先编辑设备并配置账号'
+          : collecting
+            ? '关闭状态采集（切换为仅管理模式，容器与策略管理仍可用）'
+            : '开启状态采集（启用后台实时监控）'
         return (
           <div
             key={device.id}
@@ -99,15 +115,15 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onArchiv
                 <Badge tone={status.tone} dot>
                   {status.label}
                 </Badge>
-                {device.enabled ? <AccountBadge deviceId={device.id} /> : <Badge tone="neutral">不采集</Badge>}
+                {device.enabled ? <AccountBadge deviceId={device.id} /> : null}
               </div>
               <div className="device-row-meta">
-                <StatusDot tone={status.tone === 'neutral' ? 'neutral' : status.tone} />
+                <StatusDot tone={status.tone === 'neutral' || status.tone === 'accent' ? 'neutral' : status.tone} />
                 <span className="mono num">
                   {device.host}:{device.port}
                 </span>
                 {meta ? <span className="faint">{meta}</span> : null}
-                {runtime?.error ? (
+                {collecting && runtime?.error ? (
                   <span className="device-row-error" title={runtime.error}>
                     {runtime.error}
                   </span>
@@ -115,13 +131,16 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onArchiv
               </div>
             </div>
             <div className="device-row-actions">
-              <Tooltip tip={device.enabled ? '停用采集' : '启用采集'}>
-                <Toggle
-                  checked={device.enabled}
-                  disabled={busy}
-                  label={`${device.enabled ? '停用' : '启用'}设备 ${device.name}`}
-                  onChange={() => onToggle(device)}
-                />
+              <Tooltip tip={toggleTip}>
+                <span className="device-collect-toggle">
+                  <span className="device-collect-label">状态采集</span>
+                  <Toggle
+                    checked={collecting}
+                    disabled={toggleDisabled}
+                    label={`${collecting ? '关闭' : '开启'}设备 ${device.name} 状态采集`}
+                    onChange={() => onToggle(device)}
+                  />
+                </span>
               </Tooltip>
               <button type="button" className="icon-btn" aria-label={`编辑设备 ${device.name}`} title="编辑" disabled={busy} onClick={() => onEdit(device)}>
                 ✎

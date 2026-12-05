@@ -6,37 +6,56 @@ import { useShell } from './useShell'
 import { Popover } from '../ui'
 import { NAV_GROUPS, NAV_ITEM_META, TOP_LEVEL_NAV, VIEW_TITLES, navGroupOf } from './views'
 
+function devicePillMeta(device: { monitoringEnabled: boolean; healthy: boolean; error?: string; routerName: string; version: string; id: string }) {
+  if (!device.monitoringEnabled) {
+    return {
+      tone: 'neutral' as const,
+      state: '仅管理',
+      sub: '仅管理模式 · 不采集状态',
+    }
+  }
+  return {
+    tone: device.healthy ? ('ok' as const) : ('err' as const),
+    state: device.healthy ? '在线' : '离线',
+    sub: [device.routerName, device.version ? `v${device.version}` : ''].filter(Boolean).join(' · ') || device.id,
+  }
+}
+
 function DevicePill() {
   const { devices, selectedDeviceId, selectDevice, navigate } = useShell()
   const available = devices.filter((device) => device.enabled && !device.archived)
   const current = available.find((device) => device.id === selectedDeviceId)
+  const currentMeta = current ? devicePillMeta(current) : null
   return (
     <Popover ariaLabel="切换设备" width={260} trigger={(open, toggle) => (
       <button
         type="button"
-        className="devpill"
+        className={`devpill${current && !current.monitoringEnabled ? ' devpill-managed' : ''}`}
         onClick={toggle}
         aria-expanded={open}
         aria-haspopup="menu"
-        title={current ? `${current.name}${current.error ? `：${current.error}` : ''}` : '未选择设备'}
+        title={current ? `${current.name}${!current.monitoringEnabled ? '（仅管理模式）' : current.error ? `：${current.error}` : ''}` : '未选择设备'}
       >
-        <StatusDot tone={current ? (current.healthy ? 'ok' : 'err') : 'neutral'} />
+        <StatusDot tone={currentMeta ? currentMeta.tone : 'neutral'} />
         <span className="devpill-name">{current ? current.name : '选择设备'}</span>
-        <span className="devpill-state">{current ? (current.healthy ? '在线' : '离线') : ''}</span>
+        <span className="devpill-state">{currentMeta ? currentMeta.state : ''}</span>
         <span aria-hidden="true" className="devpill-chevron">▾</span>
       </button>
     )}>
-      {available.map((device) => (
-        <button key={device.id} type="button" className="popover-item" role="menuitem" onClick={() => selectDevice(device.id)}>
-          <StatusDot tone={device.healthy ? 'ok' : 'err'} />
-          <span>
-            {device.name}
-            {device.id === selectedDeviceId ? ' ✓' : ''}
-            <br />
-            <small>{[device.routerName, device.version ? `v${device.version}` : ''].filter(Boolean).join(' · ') || device.id}</small>
-          </span>
-        </button>
-      ))}
+      {available.map((device) => {
+        const meta = devicePillMeta(device)
+        return (
+          <button key={device.id} type="button" className="popover-item" role="menuitem" onClick={() => selectDevice(device.id)}>
+            <StatusDot tone={meta.tone} />
+            <span>
+              {device.name}
+              {device.id === selectedDeviceId ? ' ✓' : ''}
+              <br />
+              <small>{meta.sub}</small>
+            </span>
+          </button>
+        )
+      })}
       {available.length === 0 ? <span className="popover-item faint">暂无可用设备</span> : null}
       <hr className="divider" />
       <button type="button" className="popover-item" role="menuitem" onClick={() => navigate('fleet')}>

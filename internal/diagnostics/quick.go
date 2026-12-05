@@ -193,6 +193,26 @@ func (r Runner) monitorFindings(now time.Time) ([]Finding, model.DashboardSnapsh
 			},
 		}, model.DashboardSnapshot{}, false
 	}
+	if !r.Device.MonitoringFlag() {
+		return []Finding{
+			{
+				ID:             "routeros.connection",
+				Group:          "routeros",
+				Status:         StatusDisabled,
+				Title:          "RouterOS 状态采集",
+				Summary:        "该设备处于仅管理模式，未开启后台状态采集（容器与策略管理仍可按需连接）。",
+				AffectsOverall: false,
+			},
+			{
+				ID:             "monitor.freshness",
+				Group:          "monitor",
+				Status:         StatusDisabled,
+				Title:          "采集快照",
+				Summary:        "仅管理模式下不运行实时采集。",
+				AffectsOverall: false,
+			},
+		}, model.DashboardSnapshot{}, false
+	}
 	if !r.Device.RouterOS.Configured() {
 		return []Finding{
 			{
@@ -340,6 +360,11 @@ func (r Runner) mosDNSFinding(monitorAvailable bool) Finding {
 	if r.Device.Archived || !r.Device.Enabled {
 		finding.Status = StatusSkipped
 		finding.Summary = "设备停用期间不检查 MosDNS。"
+		return finding
+	}
+	if !r.Device.MonitoringFlag() {
+		finding.Status = StatusDisabled
+		finding.Summary = "仅管理模式下不运行 MosDNS 同步。"
 		return finding
 	}
 	if !r.Device.MosDNS.Configured() {

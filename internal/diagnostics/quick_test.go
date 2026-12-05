@@ -59,6 +59,38 @@ func TestQuickReadsExistingSQLiteStore(t *testing.T) {
 	t.Fatal("system.storage finding not found")
 }
 
+func TestManagementOnlyDeviceDiagnosticsAreHealthy(t *testing.T) {
+	dataDir := t.TempDir()
+	storage, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	defer storage.Close()
+
+	report := (Runner{
+		Config: config.Config{DataDir: dataDir},
+		Device: config.DeviceConfig{
+			ID:                "managed-only",
+			Name:              "Branch",
+			Enabled:           true,
+			MonitoringEnabled: config.BoolPtr(false),
+			RouterOS:          config.RouterOSConfig{BaseURL: "http://10.0.0.2", Username: "admin", Password: "secret"},
+		},
+		Store: storage,
+	}).Quick(t.Context())
+	if report.Overall != OverallHealthy {
+		t.Fatalf("management-only device overall = %q, want %q", report.Overall, OverallHealthy)
+	}
+	for _, finding := range report.Findings {
+		if finding.ID == "routeros.connection" && finding.Status != StatusDisabled {
+			t.Fatalf("routeros.connection status = %q, want %q", finding.Status, StatusDisabled)
+		}
+		if finding.ID == "monitor.freshness" && finding.Status != StatusDisabled {
+			t.Fatalf("monitor.freshness status = %q, want %q", finding.Status, StatusDisabled)
+		}
+	}
+}
+
 func TestAccessRevisionStaysVisibleWhenMonitorUnavailable(t *testing.T) {
 	dataDir := t.TempDir()
 	storage, err := store.Open(dataDir)

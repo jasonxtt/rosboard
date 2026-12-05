@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"rosboard/internal/accesscontrol"
 	"rosboard/internal/applicationpreset"
 	"rosboard/internal/config"
 	"rosboard/internal/routeros"
@@ -22,17 +23,18 @@ var (
 )
 
 type DeviceStatus struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Enabled    bool          `json:"enabled"`
-	Archived   bool          `json:"archived"`
-	Healthy    bool          `json:"healthy"`
-	Error      string        `json:"error,omitempty"`
-	RouterName string        `json:"routerName"`
-	Version    string        `json:"version"`
-	UpdatedAt  time.Time     `json:"updatedAt"`
-	SortOrder  int           `json:"-"`
-	MosDNS     *MosDNSStatus `json:"mosdns,omitempty"`
+	ID                string        `json:"id"`
+	Name              string        `json:"name"`
+	Enabled           bool          `json:"enabled"`
+	MonitoringEnabled bool          `json:"monitoringEnabled"`
+	Archived          bool          `json:"archived"`
+	Healthy           bool          `json:"healthy"`
+	Error             string        `json:"error,omitempty"`
+	RouterName        string        `json:"routerName"`
+	Version           string        `json:"version"`
+	UpdatedAt         time.Time     `json:"updatedAt"`
+	SortOrder         int           `json:"-"`
+	MosDNS            *MosDNSStatus `json:"mosdns,omitempty"`
 }
 
 // SnapshotStaleAfter is the freshness boundary used when a cached monitor
@@ -47,11 +49,19 @@ const (
 )
 
 type FleetOverview struct {
-	TotalDevices   int           `json:"totalDevices"`
-	OnlineDevices  int           `json:"onlineDevices"`
-	OfflineDevices int           `json:"offlineDevices"`
-	AlertDevices   int           `json:"alertDevices"`
-	Devices        []FleetDevice `json:"devices"`
+	TotalDevices       int                  `json:"totalDevices"`
+	OnlineDevices      int                  `json:"onlineDevices"`
+	OfflineDevices     int                  `json:"offlineDevices"`
+	AlertDevices       int                  `json:"alertDevices"`
+	Devices            []FleetDevice        `json:"devices"`
+	ManagedOnlyDevices []FleetManagedDevice `json:"managedOnlyDevices"`
+}
+
+type FleetManagedDevice struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	SortOrder int    `json:"-"`
 }
 
 type FleetDevice struct {
@@ -92,21 +102,28 @@ type managedMonitor struct {
 }
 
 type MonitorManager struct {
-	mu      sync.RWMutex
-	items   map[string]*managedMonitor
-	order   []string
-	logger  *log.Logger
-	storage *store.Store
+	mu            sync.RWMutex
+	items         map[string]*managedMonitor
+	order         []string
+	logger        *log.Logger
+	storage       *store.Store
+	onDemandMu    sync.Mutex
+	onDemandCache map[string]onDemandSnapshot
 }
 
 func NewMonitorManager(cfg config.Config, storage *store.Store, logger *log.Logger) (*MonitorManager, error) {
-	manager := &MonitorManager{items: make(map[string]*managedMonitor), logger: logger, storage: storage}
+	manager := &MonitorManager{
+		items:         make(map[string]*managedMonitor),
+		logger:        logger,
+		storage:       storage,
+		onDemandCache: make(map[string]onDemandSnapshot),
+	}
 	for _, device := range cfg.Devices {
 		if device.Archived {
 			continue
 		}
 		item := &managedMonitor{device: device}
-		if device.Enabled && device.RouterOS.Configured() {
+		if device.CollectEnabled() {
 			deviceConfig := cfg
 			deviceConfig.RouterOS = device.RouterOS
 			deviceConfig.ProtocolAnalysis = config.ProtocolAnalysisConfig{Enabled: device.ProtocolAnalysis}
@@ -368,7 +385,14 @@ func (m *MonitorManager) Statuses(includeArchived bool, configured []config.Devi
 		if device.Archived && !includeArchived {
 			continue
 		}
-		status := DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, Archived: device.Archived, SortOrder: device.SortOrder}
+		status := DeviceStatus{
+			ID:                device.ID,
+			Name:              device.Name,
+			Enabled:           device.Enabled,
+			MonitoringEnabled: device.MonitoringFlag(),
+			Archived:          device.Archived,
+			SortOrder:         device.SortOrder,
+		}
 		if item := m.items[device.ID]; item != nil {
 			status.Healthy = item.started
 			status.Error = item.err
@@ -405,7 +429,10 @@ func (m *MonitorManager) FleetOverview(now time.Time, configured []config.Device
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := FleetOverview{Devices: make([]FleetDevice, 0, len(configured))}
+	result := FleetOverview{
+		Devices:            make([]FleetDevice, 0, len(configured)),
+		ManagedOnlyDevices: make([]FleetManagedDevice, 0),
+	}
 	for _, deviceConfig := range configured {
 		if deviceConfig.Archived {
 			continue
@@ -414,10 +441,20 @@ func (m *MonitorManager) FleetOverview(now time.Time, configured []config.Device
 		if item == nil || !item.device.Enabled {
 			continue
 		}
-		device := FleetDevice{ID: deviceConfig.ID, Name: deviceConfig.Name, State: "offline", Error: item.err, SortOrder: deviceConfig.SortOrder}
+		address := ""
 		if endpoint, err := url.Parse(item.device.RouterOS.BaseURL); err == nil {
-			device.Address = endpoint.Hostname()
+			address = endpoint.Hostname()
 		}
+		if !item.device.MonitoringFlag() {
+			result.ManagedOnlyDevices = append(result.ManagedOnlyDevices, FleetManagedDevice{
+				ID:        deviceConfig.ID,
+				Name:      deviceConfig.Name,
+				Address:   address,
+				SortOrder: deviceConfig.SortOrder,
+			})
+			continue
+		}
+		device := FleetDevice{ID: deviceConfig.ID, Name: deviceConfig.Name, State: "offline", Error: item.err, Address: address, SortOrder: deviceConfig.SortOrder}
 		if item.monitor == nil {
 			if device.Error == "" {
 				device.Error = "设备尚未完成连接设置"
@@ -466,5 +503,98 @@ func (m *MonitorManager) FleetOverview(now time.Time, configured []config.Device
 	sort.SliceStable(result.Devices, func(i, j int) bool {
 		return config.DisplayOrderLess(result.Devices[i].SortOrder, result.Devices[i].Name, result.Devices[j].SortOrder, result.Devices[j].Name)
 	})
+	sort.SliceStable(result.ManagedOnlyDevices, func(i, j int) bool {
+		return config.DisplayOrderLess(result.ManagedOnlyDevices[i].SortOrder, result.ManagedOnlyDevices[i].Name, result.ManagedOnlyDevices[j].SortOrder, result.ManagedOnlyDevices[j].Name)
+	})
 	return result
+}
+
+// AccessTerminals returns the terminal snapshot for deviceID. Monitored devices
+// read from their live Monitor snapshot; management-only devices perform a
+// cached on-demand RouterOS lookup without starting background polling.
+func (m *MonitorManager) AccessTerminals(deviceID string) []accesscontrol.Terminal {
+	if m == nil {
+		return []accesscontrol.Terminal{}
+	}
+	m.mu.RLock()
+	item := m.items[deviceID]
+	m.mu.RUnlock()
+	if item == nil {
+		return []accesscontrol.Terminal{}
+	}
+	if item.device.Enabled && item.monitor != nil {
+		snapshot := item.monitor.Snapshot()
+		result := make([]accesscontrol.Terminal, 0, len(snapshot.Terminals))
+		for _, terminal := range snapshot.Terminals {
+			result = append(result, accesscontrol.Terminal{
+				ID:          terminal.ID,
+				DisplayName: terminal.DisplayName,
+				MACAddress:  terminal.MACAddress,
+				IPv4:        append([]string(nil), terminal.IPv4...),
+				IPv6:        append([]string(nil), terminal.IPv6...),
+			})
+		}
+		return result
+	}
+	if !item.device.ManagedEnabled() {
+		return []accesscontrol.Terminal{}
+	}
+	entry := m.loadOnDemand(item.device)
+	result := make([]accesscontrol.Terminal, len(entry.terminals))
+	for i, terminal := range entry.terminals {
+		result[i] = accesscontrol.Terminal{
+			ID:          terminal.ID,
+			DisplayName: terminal.DisplayName,
+			MACAddress:  terminal.MACAddress,
+			IPv4:        append([]string(nil), terminal.IPv4...),
+			IPv6:        append([]string(nil), terminal.IPv6...),
+		}
+	}
+	return result
+}
+
+// AccessScope returns the local-network scope evidence for deviceID, using the
+// live Monitor snapshot when collecting or the cached on-demand topology lookup
+// for management-only devices.
+func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
+	if m == nil {
+		return accesscontrol.Scope{}
+	}
+	m.mu.RLock()
+	item := m.items[deviceID]
+	m.mu.RUnlock()
+	if item == nil {
+		return accesscontrol.Scope{}
+	}
+	if item.device.Enabled && item.monitor != nil {
+		return ScopeFromTerminalScope(item.monitor.Snapshot().TerminalScope)
+	}
+	if !item.device.ManagedEnabled() {
+		return accesscontrol.Scope{}
+	}
+	entry := m.loadOnDemand(item.device)
+	return accesscontrol.Scope{
+		Prefixes:        append([]accesscontrol.ScopePrefix(nil), entry.scope.Prefixes...),
+		LocalInterfaces: append([]string(nil), entry.scope.LocalInterfaces...),
+	}
+}
+
+func (m *MonitorManager) loadOnDemand(device config.DeviceConfig) onDemandSnapshot {
+	m.onDemandMu.Lock()
+	defer m.onDemandMu.Unlock()
+	if m.onDemandCache == nil {
+		m.onDemandCache = make(map[string]onDemandSnapshot)
+	}
+	if cached, ok := m.onDemandCache[device.ID]; ok && time.Since(cached.fetchedAt) < onDemandDiscoveryTTL {
+		return cached
+	}
+	client := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
+	terminals, scope := DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
+	entry := onDemandSnapshot{
+		terminals: terminals,
+		scope:     scope,
+		fetchedAt: time.Now(),
+	}
+	m.onDemandCache[device.ID] = entry
+	return entry
 }

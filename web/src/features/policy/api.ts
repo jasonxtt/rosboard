@@ -116,6 +116,7 @@ export function jobIsTerminal(state: string): boolean {
 export type PolicyOverviewMeta = {
   deviceName: string
   deviceEnabled: boolean
+  monitoringEnabled: boolean
   account: { username: string; permission: string; writeAccess: boolean; group?: string; error?: string }
   setupState: string
   activeJobs: PolicyJob[]
@@ -135,9 +136,12 @@ export function parsePolicyOverviewMeta(value: unknown): PolicyOverviewMeta {
   const setup = objectValue(object.setup)
   const health = objectValue(object.health)
   const drift = objectValue(object.drift)
+  const deviceEnabled = booleanValue(device.enabled)
+  const monitoringEnabled = typeof device.monitoringEnabled === 'boolean' ? device.monitoringEnabled : deviceEnabled
   return {
     deviceName: stringValue(device.name),
-    deviceEnabled: booleanValue(device.enabled),
+    deviceEnabled,
+    monitoringEnabled,
     account: {
       username: stringValue(account.username),
       permission: stringValue(account.permission),
@@ -183,7 +187,8 @@ export function deleteEgress(deviceID: string, id: string, revision: number) {
 /* ---------- access control (detail incl. createdAt + sync) ---------- */
 
 export type AccessRuleDetail = AccessRule & { createdAt: string }
-export type AccessOverviewDetail = Omit<AccessOverview, 'rules' | 'job' | 'state'> & {
+export type AccessOverviewDetail = Omit<AccessOverview, 'device' | 'rules' | 'job' | 'state'> & {
+  device: { id: string; name: string; enabled: boolean; monitoringEnabled: boolean }
   rules: AccessRuleDetail[]
   job?: PolicyJob
   state: { desiredRevision: number; appliedRevision: number; appliedAt: string }
@@ -254,8 +259,10 @@ export function fetchAccessOverviewDetail(deviceID: string): Promise<AccessOverv
     const object = objectValue(value)
     const state = objectValue(object.state)
     const device = objectValue(object.device)
+    const deviceEnabled = booleanValue(device.enabled)
+    const monitoringEnabled = typeof device.monitoringEnabled === 'boolean' ? device.monitoringEnabled : deviceEnabled
     return {
-      device: { id: stringValue(device.id), name: stringValue(device.name), enabled: booleanValue(device.enabled) },
+      device: { id: stringValue(device.id), name: stringValue(device.name), enabled: deviceEnabled, monitoringEnabled },
       rules: safeArray<unknown>(object.rules).map(parseAccessRuleDetail),
       terminals: safeArray<unknown>(object.terminals).map((raw): PolicyTerminal => {
         const terminal = objectValue(raw)

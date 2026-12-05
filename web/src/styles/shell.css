@@ -16,6 +16,15 @@
   flex-direction: column;
 }
 
+.mgmt-only-shortcuts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+}
+
 /* ---------- topnav (§6) ---------- */
 .topnav {
   position: sticky;
@@ -115,6 +124,12 @@
 
 .devpill:hover {
   background: var(--glass-2);
+}
+
+.devpill-managed {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .devpill .devpill-name {

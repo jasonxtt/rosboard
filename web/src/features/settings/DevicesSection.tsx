@@ -61,13 +61,17 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
 
   const handleToggle = async (device: SettingsDevice) => {
     setActionError(null)
-    const nextEnabled = !device.enabled
+    const currentlyCollecting = device.enabled && device.monitoringEnabled
+    const nextMonitoring = !currentlyCollecting
     try {
       await restartGate.run(
         () =>
           updateDevice(device.id, {
             name: device.name,
-            enabled: nextEnabled,
+            // Turning collection off switches to management-only mode while
+            // keeping the device enabled for containers, policy routing, etc.
+            enabled: true,
+            monitoringEnabled: nextMonitoring,
             scheme: device.scheme,
             host: device.host,
             port: device.port,
@@ -76,7 +80,7 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
             password: '',
             trafficInterfaces: device.trafficInterfaces,
             // Send the persisted scope config verbatim: a legacy manual
-            // selection must survive a simple enable/disable toggle.
+            // selection must survive a simple collection toggle.
             trafficScope: device.trafficScope,
             terminalCidrs: device.terminalCidrs,
             terminalScope: device.terminalScope,
@@ -85,7 +89,7 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
         notifyChanged,
       )
     } catch (error) {
-      setActionError(errorMessage(error, nextEnabled ? '启用设备失败' : '停用设备失败'))
+      setActionError(errorMessage(error, nextMonitoring ? '开启状态采集失败' : '关闭状态采集失败'))
     }
   }
 
@@ -201,7 +205,7 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
       ) : null}
       {active.length ? (
         <>
-          <p className="faint device-list-hint">拖动 ⠿ 可调整顺序，主页设备列表按此顺序显示。</p>
+          <p className="faint device-list-hint">拖动 ⠿ 可调整顺序；关闭「状态采集」后设备进入仅管理模式，容器管理与策略路由仍可正常使用。</p>
           <DeviceList
             devices={active}
             statuses={statuses}

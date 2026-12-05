@@ -31,12 +31,19 @@ export type FleetDevice = {
   updatedAt: string
 }
 
+export type FleetManagedDevice = {
+  id: string
+  name: string
+  address: string
+}
+
 export type FleetOverview = {
   totalDevices: number
   onlineDevices: number
   offlineDevices: number
   alertDevices: number
   devices: FleetDevice[]
+  managedOnlyDevices: FleetManagedDevice[]
 }
 
 /** GET /api/traffic-history?window= */

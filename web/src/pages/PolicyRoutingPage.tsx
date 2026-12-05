@@ -411,6 +411,11 @@ export default function PolicyRoutingPage() {
         </div>
       </header>
 
+      {meta && meta.deviceEnabled && !meta.monitoringEnabled ? (
+        <Notice tone="info" title="当前设备处于仅管理模式">
+          未开启后台状态采集：策略规则与出口配置均可正常下发；若按「指定终端」配置规则，终端列表为打开页面时按需从 RouterOS 读取，不会在后台自动跟踪终端 IP 变化（建议动态终端配合静态 DHCP 或固定 IP / 网段使用）。
+        </Notice>
+      ) : null}
       {meta?.setupState === 'write_access_required' ? (
         <Notice tone="err" title="RouterOS 账号只有只读权限">
           账号「{meta.account.username || '未知'}」当前为只读{meta.account.group ? `（用户组 ${meta.account.group}）` : ''}
