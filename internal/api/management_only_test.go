@@ -196,3 +196,82 @@ func TestManagementOnlyDeviceAPIContracts(t *testing.T) {
 		t.Fatalf("PUT /api/devices/managed-only (offline toggle off) = %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestDirectDeleteActiveDevicePurgesAndReturnsCleanupScript(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfg := config.Config{
+		Path:                        cfgPath,
+		DataDir:                     dir,
+		PollIntervalSeconds:         10,
+		RealtimePollIntervalSeconds: 1,
+		TerminalPollIntervalSeconds: 5,
+		SampleRetentionHours:        48,
+		Devices: []config.DeviceConfig{
+			{
+				ID:        "active-managed",
+				Name:      "副路由",
+				Enabled:   true,
+				SortOrder: 1,
+				ManagedAccount: &config.ManagedRouterOSAccount{
+					Username:  "rosboard_0123456789abcdef",
+					GroupName: "rosboard_g_0123456789abcdef",
+				},
+				RouterOS: config.RouterOSConfig{
+					BaseURL:  "http://10.0.0.2",
+					Username: "rosboard_0123456789abcdef",
+					Password: "secret",
+				},
+			},
+		},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	storage, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer storage.Close()
+
+	server := NewServerWithPolicyManager(cfg, nil, storage, nil, nil, nil)
+	server.auth = nil
+
+	// Wrong confirmation is rejected.
+	badRec := httptest.NewRecorder()
+	badReq := httptest.NewRequest(http.MethodDelete, "/api/devices/active-managed/data", bytes.NewReader([]byte(`{"confirmation":"wrong"}`)))
+	badReq.Header.Set("Content-Type", "application/json")
+	server.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong confirmation = %d, want 400", badRec.Code)
+	}
+
+	// Exact confirmation deletes the active device directly and returns cleanup script.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/devices/active-managed/data", bytes.NewReader([]byte(`{"confirmation":"副路由"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE active device = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK      bool `json:"ok"`
+		Cleanup *struct {
+			Username string `json:"username"`
+			Script   string `json:"script"`
+		} `json:"cleanup"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.OK || resp.Cleanup == nil || resp.Cleanup.Username != "rosboard_0123456789abcdef" || resp.Cleanup.Script == "" {
+		t.Fatalf("expected cleanup script in direct delete response, got %+v", resp)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if len(loaded.Devices) != 0 {
+		t.Fatalf("expected device removed from config, got %+v", loaded.Devices)
+	}
+}

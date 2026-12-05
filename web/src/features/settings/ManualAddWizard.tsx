@@ -31,8 +31,8 @@ type ManualAddWizardProps = {
   onSaved: (action: () => Promise<MutationResult>) => Promise<void>
   /** Edit mode: close the editor without saving. */
   onCancelEdit?: () => void
-  /** Edit mode: archive request (parent owns the confirm + mutation). */
-  onArchive?: (device: SettingsDevice) => void
+  /** Edit mode: delete request (parent owns the confirm + mutation). */
+  onDelete?: (device: SettingsDevice) => void
   busy: boolean
 }
 
@@ -42,9 +42,9 @@ type ProbeFeedback = { tone: 'pending' | 'success' | 'error'; message: string }
  * 手动添加 wizard and device editor: connection form → test-connection →
  * VerificationDialog (identity, WAN/LAN, advanced overrides + live preview)
  * → save POST/PUT /api/devices. Edit mode adds the topology/scope readout,
- * the account permission card and the archive action.
+ * the account permission card and the delete action.
  */
-export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy }: ManualAddWizardProps) {
+export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy }: ManualAddWizardProps) {
   const editing = Boolean(device)
   const [form, setForm] = useState<DeviceFormDraft>(() => deviceFormDraft(device))
   const [monitoringEnabled, setMonitoringEnabled] = useState<boolean>(() => (device ? device.monitoringEnabled : true))
@@ -408,9 +408,9 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
         )}
 
         <div className="form-actions">
-          {editing && device && onArchive ? (
-            <Button variant="danger" disabled={busy || testing || saving} onClick={() => onArchive(device)}>
-              归档设备
+          {editing && device && onDelete ? (
+            <Button variant="danger" disabled={busy || testing || saving} onClick={() => onDelete(device)}>
+              删除设备
             </Button>
           ) : null}
           <span className="form-actions-spacer" />

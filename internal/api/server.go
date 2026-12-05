@@ -1010,6 +1010,9 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 					// Restoring re-joins the device at the end of the current
 					// display order instead of reviving a stale position.
 					next.Devices[index].Archived = false
+					if next.Devices[index].RouterOS.Configured() {
+						next.Devices[index].Enabled = true
+					}
 					next.Devices[index].SortOrder = config.NextDeviceSortOrder(next.Devices)
 					found = true
 					break
@@ -1037,9 +1040,12 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusNotFound, "device not found")
 			return
 		}
-		if !device.Archived || payload.Confirmation != device.Name {
-			writeError(writer, http.StatusBadRequest, "archived device name confirmation is required")
+		if payload.Confirmation != device.Name {
+			writeError(writer, http.StatusBadRequest, "device name confirmation is required")
 			return
+		}
+		if value, ok := routerOSCleanupForDevice(device); ok {
+			cleanup = &value
 		}
 		if s.store == nil {
 			writeError(writer, http.StatusServiceUnavailable, "device data store is unavailable")

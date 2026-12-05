@@ -24,15 +24,15 @@ type DeviceListProps = {
   busy: boolean
   onEdit: (device: SettingsDevice) => void
   onToggle: (device: SettingsDevice) => void
-  onArchive: (device: SettingsDevice) => void
+  onDelete: (device: SettingsDevice) => void
   onReorder: (deviceIds: string[]) => void
 }
 
 /**
  * Device rows in display order: drag handle reorder (→ PUT reorder),
- * enabled toggle, online status, host:port mono, edit and archive actions.
+ * collection toggle, online/management-only status, host:port mono, edit and delete actions.
  */
-export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onArchive, onReorder }: DeviceListProps) {
+export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onDelete, onReorder }: DeviceListProps) {
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
 
@@ -148,16 +148,13 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onArchiv
               <button
                 type="button"
                 className="icon-btn device-row-archive"
-                aria-label={`归档设备 ${device.name}`}
-                title="归档"
+                aria-label={`删除设备 ${device.name}`}
+                title="删除设备"
                 disabled={busy}
-                onClick={() => onArchive(device)}
+                onClick={() => onDelete(device)}
               >
-                🗄
+                🗑
               </button>
-              <span className="device-archive-hint" title="归档后保留数据，可在维护设置中恢复或彻底删除">
-                归档保留数据，可恢复
-              </span>
             </div>
           </div>
         )

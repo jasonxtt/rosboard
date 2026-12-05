@@ -69,7 +69,7 @@ export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSec
 
   return (
     <div className="archived-section">
-      <h4>已归档设备</h4>
+      <h4>历史已归档设备（旧版遗留）</h4>
       {error ? (
         <p className="form-error" role="alert">
           {error}

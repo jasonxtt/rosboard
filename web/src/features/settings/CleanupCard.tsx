@@ -34,7 +34,7 @@ export function CleanupCard({ cleanup, onClose }: CleanupCardProps) {
           关闭
         </Button>
       </div>
-      <p className="cleanup-card-warning">只有确定不再恢复此设备时才执行。脚本会删除 rosboard 创建的专用用户；仅当专用组没有其他用户时才删除该组。</p>
+      <p className="cleanup-card-warning">设备已从面板移除。如需一并清理 RouterOS 上的专用接入账号，请在 RouterOS Terminal 执行下方脚本（仅在专用组无其他用户时删除该组）。</p>
       <textarea className="textarea script-area" readOnly value={cleanup.script} rows={10} spellCheck={false} aria-label="RouterOS 账号清理脚本" />
       <div className="cleanup-card-actions">
         <Button size="sm" onClick={download}>

@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Button, Card, EmptyState, Modal, toast } from '../../ui'
+import { Button, Card, EmptyState, Field, Input, Modal, toast } from '../../ui'
 import { errorMessage } from '../../lib/api'
 import { useShell } from '../../shell/useShell'
-import { archiveDevice, reorderDevices, updateDevice, type MutationResult, type RouterOSCleanup, type SettingsDevice, type SettingsResponse } from './api'
+import { deleteDevice, reorderDevices, updateDevice, type MutationResult, type RouterOSCleanup, type SettingsDevice, type SettingsResponse } from './api'
 import type { RestartingActionState } from './hooks'
 import { consumePendingCleanup, storePendingCleanup } from './prefs'
 import { CleanupCard } from './CleanupCard'
@@ -30,16 +30,17 @@ export function RestartingBanner({ gate }: { gate: RestartingActionState }) {
 }
 
 /**
- * 设备管理 section: device rows (drag reorder, enable toggle, edit, archive)
+ * 设备管理 section: device rows (drag reorder, collection toggle, edit, delete)
  * plus the two add entries (快速接入 wizard / 手动添加 form).
  */
 export function DevicesSection({ settings, restartGate, onChanged }: DevicesSectionProps) {
   const { devices: statuses, requestReload } = useShell()
   const [mode, setMode] = useState<EditorMode>({ kind: 'list' })
   const [cleanup, setCleanup] = useState<RouterOSCleanup | null>(() => consumePendingCleanup())
-  const [archiveTarget, setArchiveTarget] = useState<SettingsDevice | null>(null)
-  const [archiving, setArchiving] = useState(false)
-  const [archiveError, setArchiveError] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<SettingsDevice | null>(null)
+  const [deleteInput, setDeleteInput] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const active = settings.devices.filter((device) => !device.archived)
@@ -93,22 +94,30 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
     }
   }
 
-  const confirmArchive = async () => {
-    if (!archiveTarget) return
-    setArchiving(true)
-    setArchiveError(null)
+  const openDelete = (device: SettingsDevice) => {
+    setDeleteTarget(device)
+    setDeleteInput('')
+    setDeleteError(null)
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleteInput.trim() !== deleteTarget.name) return
+    setDeleting(true)
+    setDeleteError(null)
     try {
       await restartGate.run(async (): Promise<MutationResult> => {
-        const result = await archiveDevice(archiveTarget.id)
+        const result = await deleteDevice(deleteTarget.id, deleteInput.trim())
         if (result.cleanup) storePendingCleanup(result.cleanup)
         return result
       }, notifyChanged)
       // Restarting path reloads the page; the non-restarting fallback closes here.
-      setArchiveTarget(null)
-      setArchiving(false)
+      setDeleteTarget(null)
+      setDeleteInput('')
+      setDeleting(false)
+      setMode({ kind: 'list' })
     } catch (error) {
-      setArchiveError(errorMessage(error, '归档设备失败'))
-      setArchiving(false)
+      setDeleteError(errorMessage(error, '删除设备失败'))
+      setDeleting(false)
     }
   }
 
@@ -131,9 +140,9 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
           busy={restartGate.waiting}
           onSaved={savedVia}
           onCancelEdit={() => setMode({ kind: 'list' })}
-          onArchive={(device) => setArchiveTarget(device)}
+          onDelete={openDelete}
         />
-        {renderArchiveModal()}
+        {renderDeleteModal()}
       </Card>
     )
   }
@@ -212,7 +221,7 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
             busy={restartGate.waiting}
             onEdit={(device) => setMode({ kind: 'edit', device })}
             onToggle={(device) => void handleToggle(device)}
-            onArchive={(device) => setArchiveTarget(device)}
+            onDelete={openDelete}
             onReorder={(deviceIds) => void handleReorder(deviceIds)}
           />
         </>
@@ -225,30 +234,43 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
           onAction={() => setMode({ kind: 'choice' })}
         />
       )}
-      {renderArchiveModal()}
+      {renderDeleteModal()}
     </Card>
   )
 
-  function renderArchiveModal() {
+  function renderDeleteModal() {
     return (
-      <Modal open={archiveTarget !== null} onClose={archiving ? () => undefined : () => setArchiveTarget(null)} title="归档设备">
-        {archiveTarget ? (
-          <div className="archive-confirm">
+      <Modal
+        open={deleteTarget !== null}
+        persistent
+        onClose={deleting ? () => undefined : () => setDeleteTarget(null)}
+        title="删除设备"
+      >
+        {deleteTarget ? (
+          <div className="purge-confirm">
             <p>
-              归档设备「<strong>{archiveTarget.name}</strong>」？历史数据将保留，可随时在 维护设置 → 危险区 恢复。
-              {archiveTarget.cleanupAvailable ? '归档后会提供 RouterOS 专用账号的清理脚本。' : ''}
+              将永久删除设备「<strong>{deleteTarget.name}</strong>」及其全部采集历史与本地策略配置，此操作无法撤销。
+              {deleteTarget.cleanupAvailable ? ' 删除后会提供 RouterOS 专用账号清理脚本，供你在 RouterOS 上一键清理。' : ''}
             </p>
-            {archiveError ? (
+            <Field label={`输入设备名称「${deleteTarget.name}」以确认`}>
+              <Input value={deleteInput} onChange={setDeleteInput} placeholder={deleteTarget.name} autoFocus />
+            </Field>
+            {deleteError ? (
               <p className="form-error" role="alert">
-                {archiveError}
+                {deleteError}
               </p>
             ) : null}
             <div className="verify-actions">
-              <Button disabled={archiving} onClick={() => setArchiveTarget(null)}>
+              <Button disabled={deleting} onClick={() => setDeleteTarget(null)}>
                 取消
               </Button>
-              <Button variant="danger" loading={archiving} onClick={() => void confirmArchive()}>
-                {archiving ? '正在归档…' : '确认归档'}
+              <Button
+                variant="danger"
+                disabled={deleteInput.trim() !== deleteTarget.name || restartGate.waiting}
+                loading={deleting}
+                onClick={() => void confirmDelete()}
+              >
+                {deleting ? '正在删除…' : '确认删除'}
               </Button>
             </div>
           </div>

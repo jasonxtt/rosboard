@@ -568,6 +568,13 @@ export function reorderDevices(deviceIds: string[]): Promise<MutationResult> {
   return apiPut('/api/devices/reorder', { deviceIds }, parseMutationResult)
 }
 
+export function deleteDevice(deviceId: string, confirmation: string): Promise<MutationResult & { cleanup: RouterOSCleanup | null }> {
+  return apiDeleteWithBody(`/api/devices/${encodeURIComponent(deviceId)}/data`, { confirmation }, (value: unknown) => {
+    const o = safeObject(value)
+    return { restarting: safeBoolean(o.restarting), cleanup: parseRouterOSCleanup(o.cleanup) }
+  })
+}
+
 export function archiveDevice(deviceId: string): Promise<MutationResult & { cleanup: RouterOSCleanup | null }> {
   return apiDelete(`/api/devices/${encodeURIComponent(deviceId)}`, (value: unknown) => {
     const o = safeObject(value)
