@@ -297,7 +297,8 @@ func (m *MonitorManager) ReconcileDevice(cfg config.Config, device config.Device
 
 	m.mu.Lock()
 	existing := m.items[device.ID]
-	if existing != nil && deviceRuntimeUnchanged(existing.device, device) {
+	if existing != nil && deviceRuntimeUnchanged(existing.device, device) &&
+		(!device.CollectEnabled() || (existing.monitor != nil && existing.started && existing.err == "")) {
 		existing.device = device
 		m.mu.Unlock()
 		return nil

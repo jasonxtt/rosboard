@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,4 +238,79 @@ func TestMonitorTerminalDetailAndMetadataUpdateAreRaceFree(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestReconcileDeviceRetriesFailedMonitorEvenWhenConfigUnchanged(t *testing.T) {
+	storage, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer storage.Close()
+
+	var fail atomic.Bool
+	fail.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/system/resource":
+			_, _ = w.Write([]byte(`{"uptime":"1h","version":"7.22.3","board-name":"CHR","platform":"MikroTik","cpu-load":"5","free-memory":"100","total-memory":"200"}`))
+		case "/rest/system/identity":
+			_, _ = w.Write([]byte(`{"name":"recovered-router"}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+
+	device := config.DeviceConfig{
+		ID:                "dev-retry",
+		Name:              "Retry Router",
+		Enabled:           true,
+		MonitoringEnabled: config.BoolPtr(true),
+		RouterOS:          config.RouterOSConfig{BaseURL: server.URL, Username: "admin", Password: "secret"},
+	}
+	cfg := config.Config{
+		DataDir:                     t.TempDir(),
+		PollIntervalSeconds:         30,
+		RealtimePollIntervalSeconds: 5,
+		TerminalPollIntervalSeconds: 10,
+		SampleRetentionHours:        24,
+		Devices:                     []config.DeviceConfig{device},
+	}
+
+	manager, err := NewMonitorManager(cfg, storage, nil)
+	if err != nil {
+		t.Fatalf("NewMonitorManager: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager.Start(ctx)
+
+	statuses := manager.Statuses(false, cfg.Devices)
+	if len(statuses) != 1 || statuses[0].Healthy || statuses[0].Error == "" {
+		t.Fatalf("expected initial failed monitor status, got %+v", statuses)
+	}
+
+	// Router recovers; user clicks Save (only renaming, runtime fields unchanged).
+	// ReconcileDevice must NOT short-circuit and leave the monitor stuck in 30s backoff.
+	fail.Store(false)
+	device.Name = "Retry Router Renamed"
+	cfg.Devices = []config.DeviceConfig{device}
+	if err := manager.ReconcileDevice(cfg, device); err != nil {
+		t.Fatalf("ReconcileDevice: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := manager.Statuses(false, cfg.Devices)
+		if len(cur) == 1 && cur[0].Healthy && cur[0].Error == "" {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("expected failed monitor to reconnect immediately on ReconcileDevice, got %+v", manager.Statuses(false, cfg.Devices))
 }
