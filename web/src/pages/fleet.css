@@ -252,6 +252,46 @@
   text-align: right;
 }
 
+/* ---------- management-only section ---------- */
+.fleet-managed-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.fleet-managed-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.fleet-managed-head h2 {
+  margin: 0;
+  font-size: var(--text-card-title);
+  font-weight: 650;
+}
+
+.fleet-managed-head span {
+  font-size: var(--text-xs);
+}
+
+.fleet-managed-grid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.fleet-managed-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 /* ---------- responsive ---------- */
 @media (max-width: 1199px) {
   .fleet-row-grid {

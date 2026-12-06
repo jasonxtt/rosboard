@@ -7,6 +7,7 @@ import type { RestartingActionState } from './hooks'
 type CollectionFormProps = {
   settings: CollectionSettings
   restartGate: RestartingActionState
+  onChanged?: () => void
 }
 
 const FIELDS: Array<{ key: keyof CollectionSettings; label: string; unit: string; hint: string }> = [
@@ -16,8 +17,8 @@ const FIELDS: Array<{ key: keyof CollectionSettings; label: string; unit: string
   { key: 'sampleRetentionHours', label: '采样保留时间', unit: '小时', hint: '历史负载与流量采样的保留时长' },
 ]
 
-/** 采集设置: four numeric fields → POST /api/settings/collection → restart wait. */
-export function CollectionForm({ settings, restartGate }: CollectionFormProps) {
+/** 采集设置: four numeric fields → POST /api/settings/collection → hot-reload. */
+export function CollectionForm({ settings, restartGate, onChanged }: CollectionFormProps) {
   const [draft, setDraft] = useState<CollectionSettings>({ ...settings })
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -31,8 +32,14 @@ export function CollectionForm({ settings, restartGate }: CollectionFormProps) {
     setSaving(true)
     setError(null)
     try {
-      await restartGate.run(() => saveCollectionSettings(draft), () => toast('采集设置已保存'))
-      // Restarting path reloads the page.
+      await restartGate.run(
+        () => saveCollectionSettings(draft),
+        () => {
+          onChanged?.()
+          toast('采集设置已保存并立即生效')
+        },
+      )
+      setSaving(false)
     } catch (saveError) {
       setError(errorMessage(saveError, '采集设置保存失败'))
       setSaving(false)
@@ -71,7 +78,7 @@ export function CollectionForm({ settings, restartGate }: CollectionFormProps) {
       ) : null}
       <div className="form-actions">
         <Button type="submit" variant="primary" disabled={saving || restartGate.waiting} loading={saving}>
-          {saving ? '保存中…' : '保存并重启采集'}
+          {saving ? '保存中…' : '保存采集设置'}
         </Button>
       </div>
     </form>

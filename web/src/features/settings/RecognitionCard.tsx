@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Badge, Button, Field, Input, Skeleton, Toggle, toast } from '../../ui'
 import { errorMessage } from '../../lib/api'
 import { formatDateTime, formatRelativeTime } from '../../lib/format'
+import { useShell } from '../../shell/useShell'
 import { fetchMosDNS, fetchRecognition, saveRecognitionSettings, type MosDNSStatus } from './api'
 import type { RestartingActionState } from './hooks'
 
@@ -47,16 +48,18 @@ function StatItem({ label, value, wide = false, danger = false }: { label: strin
  * 同步周期, 实时证据窗口) + runtime stats → POST /api/settings/recognition.
  */
 export function RecognitionCard({ deviceId, deviceName, restartGate }: RecognitionCardProps) {
+  const { requestReload } = useShell()
   const [draft, setDraft] = useState<RecognitionDraft | null>(null)
   const [status, setStatus] = useState<MosDNSStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [refreshNonce, setRefreshNonce] = useState(0)
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
+    if (refreshNonce === 0) setLoading(true)
     setLoadError(null)
     Promise.all([fetchRecognition(deviceId), fetchMosDNS(deviceId)])
       .then(([recognition, mosdns]) => {
@@ -81,7 +84,7 @@ export function RecognitionCard({ deviceId, deviceName, restartGate }: Recogniti
     return () => {
       cancelled = true
     }
-  }, [deviceId])
+  }, [deviceId, refreshNonce])
 
   const save = async () => {
     if (!draft) return
@@ -102,9 +105,13 @@ export function RecognitionCard({ deviceId, deviceName, restartGate }: Recogniti
               },
             },
           ]),
-        () => toast('识别设置已保存'),
+        () => {
+          setRefreshNonce((value) => value + 1)
+          requestReload()
+          toast('识别设置已保存并立即生效')
+        },
       )
-      // Restarting path reloads the page.
+      setSaving(false)
     } catch (error) {
       setSaveError(errorMessage(error, '识别设置保存失败'))
       setSaving(false)
@@ -227,7 +234,7 @@ export function RecognitionCard({ deviceId, deviceName, restartGate }: Recogniti
       ) : null}
       <div className="form-actions">
         <Button type="submit" variant="primary" disabled={saving || restartGate.waiting} loading={saving}>
-          {saving ? '保存中…' : '保存并重启识别服务'}
+          {saving ? '保存中…' : '保存识别设置'}
         </Button>
       </div>
     </form>

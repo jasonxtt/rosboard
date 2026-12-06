@@ -371,6 +371,7 @@ type completeProvisioningRequest struct {
 	VerificationToken  string                     `json:"verificationToken"`
 	TrafficScope       config.TrafficScopeConfig  `json:"trafficScope"`
 	TerminalScope      config.TerminalScopeConfig `json:"terminalScope"`
+	MonitoringEnabled  *bool                      `json:"monitoringEnabled,omitempty"`
 	CompleteOnboarding bool                       `json:"completeOnboarding"`
 	DeferRestart       bool                       `json:"deferRestart"`
 }
@@ -518,7 +519,8 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 			writeAPIError(writer, http.StatusBadRequest, "invalid_device", err.Error())
 			return
 		}
-		if len(trafficScope.Interfaces) == 0 {
+		monitoringRequested := payload.MonitoringEnabled == nil || *payload.MonitoringEnabled
+		if monitoringRequested && len(trafficScope.Interfaces) == 0 {
 			writeAPIError(writer, http.StatusBadGateway, "routeros_no_traffic", "账号已连接成功，但无法自动识别上网线路。请改用手动添加并在高级设置中指定采集接口。")
 			return // Don't consume session
 		}
@@ -534,6 +536,7 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 	devicePayload := deviceSettingsRequest{
 		Name:               session.deviceName,
 		Enabled:            true,
+		MonitoringEnabled:  payload.MonitoringEnabled,
 		Scheme:             session.scheme,
 		Host:               session.host,
 		Port:               session.port,
@@ -560,7 +563,7 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 			}
 			existing = &current
 			devicePayload.Name = current.Name
-			devicePayload.Enabled = current.Enabled
+			devicePayload.Enabled = true
 			devicePayload.TrafficInterfaces = current.RouterOS.TrafficInterfaces
 			if strings.TrimSpace(payload.VerificationToken) == "" {
 				devicePayload.TrafficScope = current.RouterOS.TrafficScope
@@ -618,14 +621,15 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 	}
 
 	deferRestart := payload.DeferRestart && !payload.CompleteOnboarding
+	restarting := false
 	if !deferRestart {
-		s.scheduleRestart()
+		restarting = s.applyDeviceRuntime(deviceID)
 	}
 
 	writer.Header().Set("Cache-Control", "no-store")
 	writeJSON(writer, http.StatusCreated, completeProvisioningResponse{
 		ID:         deviceID,
-		Restarting: !deferRestart && s.restart != nil,
+		Restarting: restarting,
 		Identity: func() *routeros.VerificationIdentity {
 			if strings.TrimSpace(payload.VerificationToken) != "" {
 				return nil

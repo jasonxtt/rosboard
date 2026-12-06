@@ -1,8 +1,8 @@
 import { readRefreshPreference } from '../uiPreference'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { apiGet, apiPost, scoped } from '../lib/api'
 import { getTheme, subscribeTheme, toggleTheme } from '../lib/theme'
-import { parseDashboard, parseDevices, type DeviceStatus } from '../lib/types'
+import { parseDevices, parseShellSummary, type DeviceStatus } from '../lib/types'
 import { loadPanelPreferences } from '../features/settings/prefs'
 import { usePolling } from './usePolling'
 import { REFRESH_MS_KEY, REFRESH_OPTIONS, SELECTED_DEVICE_KEY, ShellContext, type ShellContextValue } from './shellContext'
@@ -104,32 +104,60 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       // storage unavailable — session-only selection
     }
   }, [])
-  const effectiveDeviceId = available.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : (available[0]?.id ?? '')
+  const effectiveDevice = available.find((device) => device.id === selectedDeviceId) ?? available[0] ?? null
+  const effectiveDeviceId = effectiveDevice?.id ?? ''
+  const effectiveDeviceMonitoring = Boolean(effectiveDevice?.monitoringEnabled)
+  const hasMonitoredDevice = available.some((device) => device.monitoringEnabled)
+
+  const summarySeqRef = useRef(0)
+  const summaryAbortRef = useRef<AbortController | null>(null)
+
+  // Abort any in-flight summary request and clear stale alerts/warnings when
+  // switching devices (including to a management-only device) or unmounting.
+  useEffect(() => {
+    summarySeqRef.current += 1
+    summaryAbortRef.current?.abort()
+    summaryAbortRef.current = null
+    setAlerts([])
+    setWarnings([])
+    return () => {
+      summarySeqRef.current += 1
+      summaryAbortRef.current?.abort()
+      summaryAbortRef.current = null
+    }
+  }, [effectiveDeviceId, effectiveDeviceMonitoring])
 
   // Keep the backend's fast polling alive while anyone watches (§12).
   usePolling(
     useCallback(() => {
+      if (!hasMonitoredDevice) return
       void apiPost('/api/viewer-heartbeat').catch(() => undefined)
-    }, []),
+    }, [hasMonitoredDevice]),
     HEARTBEAT_MS,
-    [],
+    [hasMonitoredDevice],
   )
 
-  // Shell-level dashboard summary: alerts for the bell, warnings for the bar.
+  // Shell-level lightweight summary: alerts for the bell, warnings for the bar.
+  const summaryRefreshMs = refreshMs > 0 ? Math.max(refreshMs, 5000) : 0
   usePolling(
     useCallback(() => {
-      if (!effectiveDeviceId) return
-      void apiGet(scoped('/api/dashboard', effectiveDeviceId), parseDashboard)
-        .then((dashboard) => {
-          setAlerts(dashboard.alerts)
-          setWarnings(Array.from(new Set(dashboard.warnings.map((warning) => warning.trim()).filter(Boolean))))
+      if (!effectiveDeviceId || !effectiveDeviceMonitoring) return
+      summaryAbortRef.current?.abort()
+      const controller = new AbortController()
+      summaryAbortRef.current = controller
+      const seq = ++summarySeqRef.current
+      void apiGet(scoped('/api/shell-summary', effectiveDeviceId), parseShellSummary, controller.signal)
+        .then((summary) => {
+          if (controller.signal.aborted || summarySeqRef.current !== seq) return
+          setAlerts(summary.alerts)
+          setWarnings(Array.from(new Set(summary.warnings.map((warning) => warning.trim()).filter(Boolean))))
         })
         .catch(() => {
           // Keep the last good summary rather than flashing the bar/bell empty.
         })
-    }, [effectiveDeviceId]),
-    refreshMs,
-    [effectiveDeviceId, reloadNonce],
+    }, [effectiveDeviceId, effectiveDeviceMonitoring]),
+    summaryRefreshMs,
+    [effectiveDeviceId, effectiveDeviceMonitoring, reloadNonce],
   )
 
   const value = useMemo<ShellContextValue>(

@@ -70,6 +70,9 @@ type Applier struct {
 	Terminals TerminalResolver
 	Scope     ScopeResolver
 	Refresh   SourceRefresher
+	// SkipBackgroundAccessReconcile prevents periodic background access
+	// reconciliation on management-only devices that have monitoring disabled.
+	SkipBackgroundAccessReconcile bool
 }
 
 type PlanOptions struct {
@@ -112,22 +115,55 @@ func (m *Manager) WriteGate() *routeros.DeviceWriteGate {
 	return m.gate
 }
 
+func (m *Manager) deleteDevicePlansLocked(deviceID string) {
+	for planID, cached := range m.plans {
+		if cached.Plan.DeviceID == deviceID {
+			delete(m.plans, planID)
+		}
+	}
+}
+
 func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	deviceID = strings.TrimSpace(deviceID)
 	if m == nil || deviceID == "" || applier == nil || applier.Reader == nil || applier.Mutation == nil || applier.Repo == nil {
 		return errors.New("policy v2 applier registration is incomplete")
 	}
 	m.mu.Lock()
+	_, existed := m.appliers[deviceID]
 	m.appliers[deviceID] = applier
+	m.deleteDevicePlansLocked(deviceID)
+	delete(m.followUpTargets, deviceID)
 	m.mu.Unlock()
-	if state, err := applier.Repo.GetDeviceState(context.Background()); err == nil && state.Job.ID != "" && !state.Job.Terminal() {
-		state.Job.State = "failed"
-		state.Job.Phase = "failed"
-		state.Job.Error = "rosboard 在应用完成前重启，请重新生成计划并重试"
-		state.Job.FinishedAt = time.Now().UTC()
-		_ = applier.Repo.SaveApplyJob(context.Background(), state.Job)
+	// Only recover interrupted jobs from a prior process crash on initial
+	// registration and when no in-process apply currently holds the write gate.
+	if !existed {
+		if release, acquired := m.gate.TryAcquire(deviceID); acquired {
+			if state, err := applier.Repo.GetDeviceState(context.Background()); err == nil && state.Job.ID != "" && !state.Job.Terminal() {
+				state.Job.State = "failed"
+				state.Job.Phase = "failed"
+				state.Job.Error = "rosboard 在应用完成前重启，请重新生成计划并重试"
+				state.Job.FinishedAt = time.Now().UTC()
+				_ = applier.Repo.SaveApplyJob(context.Background(), state.Job)
+			}
+			release()
+		}
 	}
 	return nil
+}
+
+func (m *Manager) UnregisterApplier(deviceID string) {
+	if m == nil {
+		return
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.appliers, deviceID)
+	m.deleteDevicePlansLocked(deviceID)
+	delete(m.followUpTargets, deviceID)
+	m.mu.Unlock()
 }
 
 func (m *Manager) ApplierFor(deviceID string) *Applier {
@@ -1247,20 +1283,29 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 	m.mu.RLock()
 	deviceIDs := make([]string, 0, len(m.appliers))
 	for deviceID, applier := range m.appliers {
-		if applier.Access != nil {
+		if applier.Access != nil && !applier.SkipBackgroundAccessReconcile {
 			deviceIDs = append(deviceIDs, deviceID)
 		}
 	}
 	m.mu.RUnlock()
 	sort.Strings(deviceIDs)
+	var errs []error
 	for _, deviceID := range deviceIDs {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
 		applier := m.ApplierFor(deviceID)
 		if applier == nil || applier.Access == nil {
 			continue
 		}
 		plan, err := m.GeneratePlan(ctx, deviceID, "access-terminal-refresh")
 		if err != nil {
-			return err
+			if m.logger != nil {
+				m.logger.Printf("policyv2 reconcile access device %s plan failed: %v", deviceID, err)
+			}
+			errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+			continue
 		}
 		if len(plan.Plan.Blockers) > 0 {
 			continue
@@ -1271,33 +1316,52 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 			// left to plan, but the access revision still needs to be committed.
 			accessState, stateErr := applier.Access.GetState(ctx)
 			if stateErr != nil {
-				return stateErr
+				if m.logger != nil {
+					m.logger.Printf("policyv2 reconcile access device %s state failed: %v", deviceID, stateErr)
+				}
+				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, stateErr))
+				continue
 			}
 			if accessState.Applied() {
 				continue
 			}
 		}
 		if _, err := m.ApplyPlan(ctx, deviceID, plan.PlanID); err != nil && !errors.Is(err, ErrDeviceBusy) {
-			return err
+			if m.logger != nil {
+				m.logger.Printf("policyv2 reconcile access device %s apply failed: %v", deviceID, err)
+			}
+			errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+			continue
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 	m.mu.RLock()
-	appliers := make([]*Applier, 0, len(m.appliers))
-	for _, applier := range m.appliers {
-		appliers = append(appliers, applier)
+	deviceIDs := make([]string, 0, len(m.appliers))
+	for deviceID := range m.appliers {
+		deviceIDs = append(deviceIDs, deviceID)
 	}
 	m.mu.RUnlock()
-	for _, applier := range appliers {
-		if applier.Refresh == nil {
+	sort.Strings(deviceIDs)
+	var errs []error
+	for _, deviceID := range deviceIDs {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		applier := m.ApplierFor(deviceID)
+		if applier == nil || applier.Refresh == nil {
 			continue
 		}
 		sources, err := applier.Repo.ListSources(ctx, "")
 		if err != nil {
-			return err
+			if m.logger != nil {
+				m.logger.Printf("policyv2 refresh due device %s list sources failed: %v", deviceID, err)
+			}
+			errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+			continue
 		}
 		needRoutingApply := false
 		needAccessApply := false
@@ -1317,29 +1381,42 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 			}
 			saveErr := applier.Repo.SaveSourceRefresh(ctx, source, refresh, next)
 			if saveErr != nil && !errors.Is(saveErr, ErrRevisionStale) {
-				return saveErr
+				if m.logger != nil {
+					m.logger.Printf("policyv2 refresh due device %s save source %s failed: %v", deviceID, source.ID, saveErr)
+				}
+				errs = append(errs, fmt.Errorf("device %s source %s: %w", deviceID, source.ID, saveErr))
+				continue
 			}
 			if saveErr == nil && refresh.Version != nil && refresh.Version.State != "failed" && SourceAutoApplyEligible(ctx, applier.Repo, source, applier.Access) {
-				changedTargetIDs = append(changedTargetIDs, source.ID)
 				if consumerRepository, ok := applier.Repo.(TargetConsumerDomainRepository); ok {
 					consumers, consumerErr := consumerRepository.TargetConsumerDomains(ctx, source.ID)
 					if consumerErr != nil {
-						return consumerErr
+						if m.logger != nil {
+							m.logger.Printf("policyv2 refresh due device %s consumer domains for source %s failed: %v", deviceID, source.ID, consumerErr)
+						}
+						errs = append(errs, fmt.Errorf("device %s source %s: %w", deviceID, source.ID, consumerErr))
+						continue
 					}
+					changedTargetIDs = append(changedTargetIDs, source.ID)
 					needRoutingApply = needRoutingApply || consumers.Routing
 					needAccessApply = needAccessApply || consumers.Access
 				} else {
+					changedTargetIDs = append(changedTargetIDs, source.ID)
 					needRoutingApply = true
 				}
 			}
 		}
 		if len(changedTargetIDs) > 0 && (needRoutingApply || needAccessApply) {
 			if _, err := m.GenerateAndApplyTargetDomains(ctx, applier.Repo.DeviceID(), "source-refresh", changedTargetIDs, TargetConsumerDomains{Routing: needRoutingApply, Access: needAccessApply}); err != nil {
-				return err
+				if m.logger != nil {
+					m.logger.Printf("policyv2 refresh due device %s apply failed: %v", deviceID, err)
+				}
+				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+				continue
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // SourceAutoApplyEligible reports whether a source change should be reflected

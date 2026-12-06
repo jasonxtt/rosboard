@@ -28,6 +28,7 @@ import {
 } from '../../lib/types'
 import type {
   FleetDevice,
+  FleetManagedDevice,
   FleetOverview,
   OnboardingComplete,
   OnboardingPreview,
@@ -38,6 +39,7 @@ import type {
 
 export type {
   FleetDevice,
+  FleetManagedDevice,
   FleetOverview,
   OnboardingComplete,
   OnboardingPreview,
@@ -75,6 +77,15 @@ function parseFleetDevice(value: unknown): FleetDevice {
   }
 }
 
+function parseFleetManagedDevice(value: unknown): FleetManagedDevice {
+  const o = safeObject(value)
+  return {
+    id: safeString(o.id),
+    name: safeString(o.name),
+    address: safeString(o.address),
+  }
+}
+
 function parseFleetOverview(value: unknown): FleetOverview {
   const o = safeObject(value)
   return {
@@ -83,6 +94,7 @@ function parseFleetOverview(value: unknown): FleetOverview {
     offlineDevices: safeNumber(o.offlineDevices),
     alertDevices: safeNumber(o.alertDevices),
     devices: safeArray<unknown>(o.devices).map(parseFleetDevice),
+    managedOnlyDevices: safeArray<unknown>(o.managedOnlyDevices).map(parseFleetManagedDevice),
   }
 }
 

@@ -95,6 +95,20 @@ export const DEVICE_SCOPED_VIEWS: ReadonlySet<View> = new Set([
   'containers',
 ])
 
+/** Views that require background monitoring/collection on the selected device. */
+export const MONITORING_ONLY_VIEWS: ReadonlySet<View> = new Set([
+  'overview',
+  'interfaces',
+  'terminals',
+  'protocols',
+  'policies',
+  'dhcp',
+  'routes',
+  'resource',
+  'load',
+  'recognition',
+])
+
 const ALL_VIEWS = Object.keys(VIEW_TITLES) as View[]
 
 /**

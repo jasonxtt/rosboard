@@ -356,30 +356,54 @@ func writeVerified(root *os.Root, path string, reader io.Reader, hash v1.Hash, s
 	return root.Rename(path+".partial", path)
 }
 func SafeDirectory(base, dir string) error {
+	base = filepath.Clean(base)
+	dir = filepath.Clean(dir)
 	rel, e := filepath.Rel(base, dir)
 	if e != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return ErrPrepare
 	}
-	for p := dir; ; p = filepath.Dir(p) {
-		if i, e := os.Lstat(p); e == nil && (!i.IsDir() || i.Mode()&os.ModeSymlink != 0) {
+	if info, e := os.Stat(base); e == nil {
+		if !info.IsDir() {
+			return ErrPrepare
+		}
+	} else if !os.IsNotExist(e) {
+		return ErrPrepare
+	}
+	// Check only path components below base for symlinks so host/OS symlinks
+	// above the staging root (e.g. macOS /var -> /private/var or symlinked
+	// data volumes) do not break image staging while preventing any escape
+	// inside the staging directory.
+	parts := strings.Split(rel, string(os.PathSeparator))
+	cur := base
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		if i, e := os.Lstat(cur); e == nil && (!i.IsDir() || i.Mode()&os.ModeSymlink != 0) {
 			return ErrPrepare
 		} else if e != nil && !os.IsNotExist(e) {
 			return ErrPrepare
-		}
-		if p == filepath.Dir(p) {
-			break
 		}
 	}
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return ErrPrepare
 	}
-	for p := dir; ; p = filepath.Dir(p) {
-		i, e := os.Lstat(p)
+	resolvedBase, e := filepath.EvalSymlinks(base)
+	if e != nil {
+		return ErrPrepare
+	}
+	resolvedDir, e := filepath.EvalSymlinks(dir)
+	if e != nil {
+		return ErrPrepare
+	}
+	resolvedRel, e := filepath.Rel(resolvedBase, resolvedDir)
+	if e != nil || resolvedRel == "." || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(os.PathSeparator)) {
+		return ErrPrepare
+	}
+	cur = base
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		i, e := os.Lstat(cur)
 		if e != nil || !i.IsDir() || i.Mode()&os.ModeSymlink != 0 {
 			return ErrPrepare
-		}
-		if p == filepath.Dir(p) {
-			break
 		}
 	}
 	return nil

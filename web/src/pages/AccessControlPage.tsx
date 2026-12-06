@@ -395,6 +395,12 @@ export default function AccessControlPage() {
         </span>
       </header>
 
+      {overview.device.enabled && !overview.device.monitoringEnabled ? (
+        <Notice tone="info" title="当前设备处于仅管理模式">
+          未开启后台状态采集：访问控制规则可正常配置并同步到 RouterOS；可选终端列表为打开页面时按需读取的 DHCP/ARP 快照，不会在后台自动跟踪终端 IP 变化（如需按 MAC 自动跟随 IP 变动，可在设备管理中开启状态采集）。
+        </Notice>
+      ) : null}
+
       <div className="pol-fold-row">
         <details className="glass card pol-boundary">
           <summary>

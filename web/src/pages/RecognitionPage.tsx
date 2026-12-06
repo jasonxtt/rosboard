@@ -31,7 +31,7 @@ export default function RecognitionPage() {
       {!devicesLoading && !device ? <EmptyDevicePanel onAdd={() => navigate('settings')} /> : null}
 
       {device ? (
-        <Card title={`识别设置 · ${device.name}`} sub="协议分析与应用归因按设备独立配置，保存后自动重启识别服务">
+        <Card title={`识别设置 · ${device.name}`} sub="协议分析与应用归因按设备独立配置，保存后立即生效">
           <RecognitionCard deviceId={device.id} deviceName={device.name} restartGate={restartGate} />
         </Card>
       ) : null}

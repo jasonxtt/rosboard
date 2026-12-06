@@ -199,10 +199,16 @@ export type DashboardResponse = {
   warnings: string[]
 }
 
+export type ShellSummary = {
+  alerts: AlertEvent[]
+  warnings: string[]
+}
+
 export type DeviceStatus = {
   id: string
   name: string
   enabled: boolean
+  monitoringEnabled: boolean
   archived: boolean
   healthy: boolean
   error?: string
@@ -525,12 +531,23 @@ export function parseDashboard(value: unknown): DashboardResponse {
   }
 }
 
+export function parseShellSummary(value: unknown): ShellSummary {
+  const o = safeObject(value)
+  return {
+    alerts: safeArray<unknown>(o.alerts).map(parseAlertEvent),
+    warnings: safeStringArray(o.warnings),
+  }
+}
+
 export function parseDeviceStatus(value: unknown): DeviceStatus {
   const o = safeObject(value)
+  const enabled = safeBoolean(o.enabled)
+  const monitoringEnabled = typeof o.monitoringEnabled === 'boolean' ? o.monitoringEnabled : enabled
   return {
     id: safeString(o.id),
     name: safeString(o.name),
-    enabled: safeBoolean(o.enabled),
+    enabled,
+    monitoringEnabled,
     archived: safeBoolean(o.archived),
     healthy: safeBoolean(o.healthy),
     error: safeString(o.error) || undefined,

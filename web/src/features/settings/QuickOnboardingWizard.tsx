@@ -37,6 +37,7 @@ export function QuickOnboardingWizard({ onSaved, busy }: QuickOnboardingWizardPr
   const [error, setError] = useState<string | null>(null)
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [verification, setVerification] = useState<VerificationResult | null>(null)
+  const [monitoringEnabled, setMonitoringEnabled] = useState(true)
   const [scopeDraft, setScopeDraft] = useState<ScopeOverrideDraft>(emptyScopeOverrideDraft)
   const [scopePreviewing, setScopePreviewing] = useState(false)
   const previewTimer = useRef<number | null>(null)
@@ -144,11 +145,13 @@ export function QuickOnboardingWizard({ onSaved, busy }: QuickOnboardingWizardPr
           verificationToken: token,
           trafficScope: scopes.trafficScope,
           terminalScope: scopes.terminalScope,
+          monitoringEnabled,
           completeOnboarding: false,
           deferRestart: false,
         }),
       )
-      // Success path restarts the panel and reloads the page.
+      setVerification(null)
+      setSaving(false)
     } catch (saveError) {
       if (saveError instanceof ApiError && saveError.code === 'provisioning_expired') {
         handleExpired()
@@ -266,10 +269,12 @@ export function QuickOnboardingWizard({ onSaved, busy }: QuickOnboardingWizardPr
           scopeDraft={scopeDraft}
           onScopeChange={handleScopeChange}
           scopePreviewing={scopePreviewing}
+          monitoringEnabled={monitoringEnabled}
+          onMonitoringChange={setMonitoringEnabled}
           busy={saving || busy}
           error={dialogError}
-          confirmLabel="确认保存并启动采集"
-          busyLabel="正在保存并启动…"
+          confirmLabel={monitoringEnabled ? '确认保存并启动采集' : '确认保存（仅管理模式）'}
+          busyLabel={monitoringEnabled ? '正在保存并启动…' : '正在保存…'}
           onCancel={() => {
             if (!saving && !busy) {
               setVerification(null)

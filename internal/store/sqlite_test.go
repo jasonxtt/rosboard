@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"rosboard/internal/model"
+	"rosboard/internal/policyv2"
 )
 
 func TestOpenMigratesLegacyRowsToDefaultDevice(t *testing.T) {
@@ -223,7 +225,15 @@ func TestDeviceScopesKeepSameMACTerminalsSeparate(t *testing.T) {
 	if err := storage.PurgeDevice(ctx, "one"); err != nil {
 		t.Fatal(err)
 	}
-	oneTotals, err = one.TerminalTotals(ctx, []string{"mac:aa"})
+	if _, err := storage.ExistingDevice("one"); !errors.Is(err, ErrDeviceStoreNotOpen) {
+		t.Fatalf("purged device store should be closed and evicted, got err=%v", err)
+	}
+	purgedDBPath := filepath.Join(storage.dataDir, "devices", safeDeviceFilename("one")+".db")
+	if _, err := os.Stat(purgedDBPath); !os.IsNotExist(err) {
+		t.Fatalf("purged device db file still exists: %v", err)
+	}
+	oneReopened := storage.ForDevice("one")
+	oneTotals, err = oneReopened.TerminalTotals(ctx, []string{"mac:aa"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +243,43 @@ func TestDeviceScopesKeepSameMACTerminalsSeparate(t *testing.T) {
 	}
 	if len(oneTotals) != 0 || len(twoTotals) != 1 {
 		t.Fatalf("device purge crossed scopes: one=%#v two=%#v", oneTotals, twoTotals)
+	}
+}
+
+func TestPurgeDeviceClearsPolicyDataAndDoesNotCreateMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	storage, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	ctx := context.Background()
+
+	// Purging a never-opened device must not create an empty database file.
+	if err := storage.PurgeDevice(ctx, "never-opened"); err != nil {
+		t.Fatalf("PurgeDevice(never-opened): %v", err)
+	}
+	neverPath := filepath.Join(dir, "devices", safeDeviceFilename("never-opened")+".db")
+	if _, err := os.Stat(neverPath); !os.IsNotExist(err) {
+		t.Fatalf("PurgeDevice unexpectedly created db file for unopened device: %v", err)
+	}
+
+	// Default device lives in owner DB: PurgeDevice must wipe policy_v2 tables too.
+	repo := storage.ForDevice(defaultDeviceID).PolicyRepository()
+	if _, err := repo.SaveSource(ctx, policyv2.Source{
+		ID: "tl-default", Type: "manual", Kind: policyv2.KindDomain, Name: "Default Targets", Enabled: true,
+	}); err != nil {
+		t.Fatalf("SaveSource: %v", err)
+	}
+	if err := storage.PurgeDevice(ctx, defaultDeviceID); err != nil {
+		t.Fatalf("PurgeDevice(default): %v", err)
+	}
+	sources, err := repo.ListSources(ctx, "")
+	if err != nil {
+		t.Fatalf("ListSources: %v", err)
+	}
+	if len(sources) != 0 {
+		t.Fatalf("expected default device policy_v2 sources purged, got %+v", sources)
 	}
 }
 

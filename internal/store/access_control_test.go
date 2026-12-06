@@ -670,15 +670,29 @@ func TestAccessRulesRemainDeviceScopedAndPurgeResetsOnlySelectedDevice(t *testin
 	if err := storage.PurgeDevice(ctx, "one"); err != nil {
 		t.Fatal(err)
 	}
-	oneRules, err := one.AccessRepository().ListRules(ctx)
+	if _, err := storage.ExistingDevice("one"); !errors.Is(err, ErrDeviceStoreNotOpen) {
+		t.Fatalf("purged device store should be closed and evicted, got err=%v", err)
+	}
+	oneReopened, err := storage.OpenDevice("one")
 	if err != nil {
 		t.Fatal(err)
+	}
+	oneRules, err := oneReopened.AccessRepository().ListRules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneSources, err := oneReopened.PolicyRepository().ListSources(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oneSources) != 0 {
+		t.Fatalf("selected device policy sources survived purge: %#v", oneSources)
 	}
 	twoRules, err := two.AccessRepository().ListRules(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oneState, err := one.AccessRepository().GetState(ctx)
+	oneState, err := oneReopened.AccessRepository().GetState(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +707,7 @@ func TestAccessRulesRemainDeviceScopedAndPurgeResetsOnlySelectedDevice(t *testin
 		t.Fatalf("purge crossed device scope: rules=%#v state=%#v", twoRules, twoState)
 	}
 	var oneAudit, twoAudit int
-	if err := one.db.QueryRowContext(ctx, `SELECT count(*) FROM access_audit WHERE device_id = ?`, "one").Scan(&oneAudit); err != nil {
+	if err := oneReopened.db.QueryRowContext(ctx, `SELECT count(*) FROM access_audit WHERE device_id = ?`, "one").Scan(&oneAudit); err != nil {
 		t.Fatal(err)
 	}
 	if err := two.db.QueryRowContext(ctx, `SELECT count(*) FROM access_audit WHERE device_id = ?`, "two").Scan(&twoAudit); err != nil {

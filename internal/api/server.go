@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -26,6 +27,7 @@ import (
 	"rosboard/internal/config"
 	"rosboard/internal/containers"
 	"rosboard/internal/diagnostics"
+	"rosboard/internal/model"
 	"rosboard/internal/policy"
 	"rosboard/internal/policyv2"
 	"rosboard/internal/routeros"
@@ -67,6 +69,86 @@ type Server struct {
 	deepDiagnostics   map[string]bool
 	deepReports       map[string]diagnostics.DeepReport
 	diagnosticLogs    diagnostics.LogSource
+	runtimeSync       *RuntimeSync
+	containerCtxMu    sync.RWMutex
+	containerCtx      context.Context
+}
+
+// RuntimeSync applies configuration mutations to live in-process runtimes
+// (monitors, MosDNS synchronizers, policy appliers, container workers) so
+// routine settings changes take effect immediately without restarting.
+type RuntimeSync struct {
+	SyncDevice      func(cfg config.Config, device config.DeviceConfig) error
+	RemoveDevice    func(deviceID string)
+	SyncCollection  func(cfg config.Config) error
+	SyncRecognition func(cfg config.Config, deviceIDs []string) error
+}
+
+func (s *Server) SetRuntimeSync(sync *RuntimeSync) {
+	s.runtimeSync = sync
+}
+
+func (s *Server) applyDeviceRuntime(deviceID string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncDevice != nil {
+		cfg := s.configSnapshot()
+		if device, ok := cfg.Device(deviceID); ok {
+			if err := s.runtimeSync.SyncDevice(cfg, device); err == nil {
+				return false
+			} else {
+				log.Printf("runtime hot-reload failed for device %s: %v", deviceID, err)
+			}
+		} else if s.runtimeSync.RemoveDevice != nil {
+			s.runtimeSync.RemoveDevice(deviceID)
+			return false
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyRemoveDeviceRuntime(deviceID string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.RemoveDevice != nil {
+		s.runtimeSync.RemoveDevice(deviceID)
+		return false
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyCollectionRuntime() bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncCollection != nil {
+		if err := s.runtimeSync.SyncCollection(s.configSnapshot()); err == nil {
+			return false
+		} else {
+			log.Printf("runtime hot-reload failed for collection settings: %v", err)
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
+}
+
+func (s *Server) applyRecognitionRuntime(deviceIDs []string) bool {
+	if s.runtimeSync != nil && s.runtimeSync.SyncRecognition != nil {
+		if err := s.runtimeSync.SyncRecognition(s.configSnapshot(), deviceIDs); err == nil {
+			return false
+		} else {
+			log.Printf("runtime hot-reload failed for recognition settings (%v): %v", deviceIDs, err)
+		}
+	}
+	if s.restart != nil {
+		s.scheduleRestart()
+		return true
+	}
+	return false
 }
 
 func NewServer(cfg config.Config, monitor *service.Monitor, assets fs.FS) *Server {
@@ -398,6 +480,13 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		if errors.Is(monitorErr, service.ErrDeviceUnavailable) {
+			requestedID := strings.TrimSpace(request.URL.Query().Get("device"))
+			if requestedID != "" {
+				if dev, ok := s.configSnapshot().Device(requestedID); ok && dev.ManagedEnabled() && !dev.MonitoringFlag() {
+					writeAPIError(writer, http.StatusServiceUnavailable, "monitoring_disabled", "该设备处于仅管理模式，未开启状态采集")
+					return
+				}
+			}
 			writeError(writer, http.StatusServiceUnavailable, monitorErr.Error())
 			return
 		}
@@ -435,6 +524,24 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{"capabilities": monitor.Snapshot().Capabilities})
 	case "/api/dashboard":
 		writeJSON(writer, http.StatusOK, monitor.Snapshot())
+	case "/api/shell-summary":
+		if request.Method != http.MethodGet {
+			methodNotAllowed(writer, http.MethodGet)
+			return
+		}
+		snapshot := monitor.Snapshot()
+		alerts := snapshot.Alerts
+		if alerts == nil {
+			alerts = []model.AlertEvent{}
+		}
+		warnings := snapshot.Warnings
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{
+			"alerts":   alerts,
+			"warnings": warnings,
+		})
 	case "/api/settings":
 		writeJSON(writer, http.StatusOK, s.settingsResponse())
 	case "/api/load":
@@ -509,6 +616,7 @@ type settingsDevice struct {
 	ID                string                       `json:"id"`
 	Name              string                       `json:"name"`
 	Enabled           bool                         `json:"enabled"`
+	MonitoringEnabled bool                         `json:"monitoringEnabled"`
 	Archived          bool                         `json:"archived"`
 	Scheme            string                       `json:"scheme"`
 	Host              string                       `json:"host"`
@@ -587,7 +695,7 @@ func (s *Server) settingsResponse() settingsResponse {
 		deviceScheme, deviceHost, devicePort := routerOSConnectionParts(device.RouterOS.BaseURL)
 		_, cleanupAvailable := managedRouterOSAccount(device)
 		devices = append(devices, settingsDevice{
-			ID: device.ID, Name: device.Name, Enabled: device.Enabled, Archived: device.Archived,
+			ID: device.ID, Name: device.Name, Enabled: device.Enabled, MonitoringEnabled: device.MonitoringFlag(), Archived: device.Archived,
 			Scheme: deviceScheme, Host: deviceHost, Port: devicePort, Username: device.RouterOS.Username,
 			PasswordSet:       strings.TrimSpace(device.RouterOS.Password) != "",
 			CleanupAvailable:  cleanupAvailable,
@@ -652,7 +760,7 @@ func (s *Server) deviceProtocolAnalysisEnabled(request *http.Request) bool {
 	deviceID := strings.TrimSpace(request.URL.Query().Get("device"))
 	if deviceID == "" {
 		for _, device := range cfg.Devices {
-			if device.Enabled && !device.Archived && device.RouterOS.Configured() {
+			if device.CollectEnabled() {
 				deviceID = device.ID
 				break
 			}
@@ -690,7 +798,7 @@ func (s *Server) deviceStatuses(includeArchived bool) []service.DeviceStatus {
 		if device.Archived && !includeArchived {
 			continue
 		}
-		status := service.DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, Archived: device.Archived}
+		status := service.DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, MonitoringEnabled: device.MonitoringFlag(), Archived: device.Archived}
 		if s.monitor != nil && device.ID == config.DefaultDeviceID {
 			overview := s.monitor.Snapshot().Overview
 			status.Healthy = true
@@ -746,6 +854,7 @@ type recognitionDeviceMosDNS struct {
 type deviceSettingsRequest struct {
 	Name               string                     `json:"name"`
 	Enabled            bool                       `json:"enabled"`
+	MonitoringEnabled  *bool                      `json:"monitoringEnabled,omitempty"`
 	Scheme             string                     `json:"scheme"`
 	Host               string                     `json:"host"`
 	Port               int                        `json:"port"`
@@ -813,10 +922,11 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 				return
 			}
 		}
+		restarting := false
 		if !deferRestart {
-			s.scheduleRestart()
+			restarting = s.applyDeviceRuntime(device.ID)
 		}
-		writeJSON(writer, http.StatusCreated, map[string]any{"id": device.ID, "restarting": !deferRestart && s.restart != nil})
+		writeJSON(writer, http.StatusCreated, map[string]any{"id": device.ID, "restarting": restarting})
 		return
 	}
 
@@ -888,6 +998,8 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusOK, map[string]any{"username": account.Username, "group": account.Group, "policies": account.Policies, "permission": permission, "writeAccess": account.Writable})
 		return
 	case request.Method == http.MethodDelete && action == "account":
+		s.deviceSaveMu.Lock()
+		defer s.deviceSaveMu.Unlock()
 		found := false
 		if err := s.saveSettings(func(next *config.Config) {
 			for index := range next.Devices {
@@ -912,8 +1024,8 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeAPIError(writer, http.StatusNotFound, "device_not_found", "device not found")
 			return
 		}
-		s.scheduleRestart()
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+		restarting := s.applyDeviceRuntime(deviceID)
+		writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 		return
 	case request.Method == http.MethodPut && action == "":
 		var payload deviceSettingsRequest
@@ -1000,6 +1112,9 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 					// Restoring re-joins the device at the end of the current
 					// display order instead of reviving a stale position.
 					next.Devices[index].Archived = false
+					if next.Devices[index].RouterOS.Configured() {
+						next.Devices[index].Enabled = true
+					}
 					next.Devices[index].SortOrder = config.NextDeviceSortOrder(next.Devices)
 					found = true
 					break
@@ -1017,28 +1132,51 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 		}
 	case request.Method == http.MethodDelete && action == "data":
 		var payload deviceSettingsRequest
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-			writeError(writer, http.StatusBadRequest, "invalid json body")
+		if err := decodeJSONBody(writer, request, &payload); err != nil {
 			return
 		}
+		s.deviceSaveMu.Lock()
+		defer s.deviceSaveMu.Unlock()
 		cfg := s.configSnapshot()
 		device, found := cfg.Device(deviceID)
 		if !found {
 			writeError(writer, http.StatusNotFound, "device not found")
 			return
 		}
-		if !device.Archived || payload.Confirmation != device.Name {
-			writeError(writer, http.StatusBadRequest, "archived device name confirmation is required")
+		if payload.Confirmation != device.Name {
+			writeError(writer, http.StatusBadRequest, "device name confirmation is required")
 			return
+		}
+		if value, ok := routerOSCleanupForDevice(device); ok {
+			cleanup = &value
 		}
 		if s.store == nil {
 			writeError(writer, http.StatusServiceUnavailable, "device data store is unavailable")
 			return
 		}
+		if s.policy != nil {
+			if gate := s.policy.WriteGate(); gate != nil {
+				release, ok := gate.TryAcquire(deviceID)
+				if !ok {
+					writeAPIError(writer, http.StatusConflict, "device_busy", "该设备有正在执行的策略或容器任务，请等待完成后再删除")
+					return
+				}
+				defer release()
+			}
+		}
+		hotRemoved := false
+		if s.runtimeSync != nil && s.runtimeSync.RemoveDevice != nil {
+			s.runtimeSync.RemoveDevice(deviceID)
+			hotRemoved = true
+		}
 		if err := s.store.PurgeDevice(request.Context(), deviceID); err != nil {
+			if hotRemoved {
+				s.applyDeviceRuntime(deviceID)
+			}
 			writeError(writer, http.StatusInternalServerError, "failed to purge device data")
 			return
 		}
+		s.containers.PurgeDevice(device)
 		if err := s.saveSettings(func(next *config.Config) {
 			filtered := next.Devices[:0]
 			for _, candidate := range next.Devices {
@@ -1054,13 +1192,23 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusInternalServerError, "device data was purged but settings cleanup failed")
 			return
 		}
+		restarting := false
+		if !hotRemoved {
+			restarting = s.applyRemoveDeviceRuntime(deviceID)
+		}
+		response := map[string]any{"ok": true, "restarting": restarting}
+		if cleanup != nil {
+			response["cleanup"] = cleanup
+		}
+		writeJSON(writer, http.StatusOK, response)
+		return
 	default:
 		writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 
-	s.scheduleRestart()
-	response := map[string]any{"ok": true, "restarting": s.restart != nil}
+	restarting := s.applyDeviceRuntime(deviceID)
+	response := map[string]any{"ok": true, "restarting": restarting}
 	if cleanup != nil {
 		response["cleanup"] = cleanup
 	}
@@ -1147,8 +1295,7 @@ func (s *Server) serveCollectionSettings(writer http.ResponseWriter, request *ht
 	}
 
 	var payload collectionSettingsRequest
-	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid json body")
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
 		return
 	}
 	if payload.PollIntervalSeconds <= 0 || payload.RealtimePollIntervalSeconds <= 0 || payload.TerminalPollIntervalSeconds <= 0 || payload.SampleRetentionHours <= 0 {
@@ -1166,8 +1313,8 @@ func (s *Server) serveCollectionSettings(writer http.ResponseWriter, request *ht
 		return
 	}
 
-	s.scheduleRestart()
-	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+	restarting := s.applyCollectionRuntime()
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 }
 
 func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *http.Request) {
@@ -1182,8 +1329,7 @@ func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *h
 	}
 
 	var payload recognitionSettingsRequest
-	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid json body")
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
 		return
 	}
 	type deviceRecognition struct {
@@ -1235,8 +1381,12 @@ func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *h
 		return
 	}
 
-	s.scheduleRestart()
-	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": s.restart != nil})
+	updatedIDs := make([]string, 0, len(recognition))
+	for id := range recognition {
+		updatedIDs = append(updatedIDs, id)
+	}
+	restarting := s.applyRecognitionRuntime(updatedIDs)
+	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 }
 
 func (s *Server) serveRestart(writer http.ResponseWriter, request *http.Request) {
@@ -1327,6 +1477,13 @@ func (s *Server) saveSettings(update func(*config.Config)) error {
 	next.RouterOS.TerminalScope = cloneTerminalScope(s.cfg.RouterOS.TerminalScope)
 	next.Devices = append([]config.DeviceConfig(nil), s.cfg.Devices...)
 	for index := range next.Devices {
+		if s.cfg.Devices[index].MonitoringEnabled != nil {
+			next.Devices[index].MonitoringEnabled = config.BoolPtr(*s.cfg.Devices[index].MonitoringEnabled)
+		}
+		if s.cfg.Devices[index].ManagedAccount != nil {
+			managed := *s.cfg.Devices[index].ManagedAccount
+			next.Devices[index].ManagedAccount = &managed
+		}
 		if s.cfg.Devices[index].ContainerTransfer != nil {
 			transfer := *s.cfg.Devices[index].ContainerTransfer
 			next.Devices[index].ContainerTransfer = &transfer
@@ -1535,6 +1692,7 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 		var payload struct {
 			CustomName *string `json:"customName"`
 		}
+		request.Body = http.MaxBytesReader(writer, request.Body, 64<<10)
 		decoder := json.NewDecoder(request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&payload); err != nil {
@@ -1567,13 +1725,19 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 }
 
 func (s *Server) serveApp(writer http.ResponseWriter, request *http.Request) {
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	writer.Header().Set("X-Frame-Options", "DENY")
+	writer.Header().Set("Referrer-Policy", "same-origin")
+
 	cleanPath := path.Clean(strings.TrimPrefix(request.URL.Path, "/"))
 	if cleanPath == "." || cleanPath == "/" {
 		cleanPath = "index.html"
 	}
 
 	if _, err := fs.Stat(s.assets, cleanPath); err == nil {
-		if cleanPath == "index.html" || strings.HasPrefix(cleanPath, "assets/") {
+		if strings.HasPrefix(cleanPath, "assets/") {
+			writer.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if cleanPath == "index.html" {
 			writer.Header().Set("Cache-Control", "no-cache")
 		}
 		s.fileServer.ServeHTTP(writer, request)

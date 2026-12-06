@@ -58,8 +58,10 @@ export function useSettings(): SettingsState {
 }
 
 export type RestartingActionState = {
-  /** A restarting mutation is in flight or the panel is being awaited. */
+  /** A mutation is in flight or the panel is being awaited (disables conflicting controls). */
   waiting: boolean
+  /** The backend explicitly requested a process restart and the UI is waiting for recovery. */
+  restarting: boolean
   /** The panel has been observed offline (restart actually began). */
   offline: boolean
   /**
@@ -73,10 +75,11 @@ export type RestartingActionState = {
 
 /**
  * Shared restart gate for device/collection/recognition mutations (§9.4:
- * 按钮变为「已保存，等待面板重启…」并自动轮询恢复).
+ * hot-reload settles in place; fallback restart shows 等待面板重启并自动恢复).
  */
 export function useRestartingAction(): RestartingActionState {
   const [waiting, setWaiting] = useState(false)
+  const [restarting, setRestarting] = useState(false)
   const [offline, setOffline] = useState(false)
   const mounted = useRef(true)
 
@@ -89,23 +92,31 @@ export function useRestartingAction(): RestartingActionState {
 
   const run = useCallback(async (action: () => Promise<MutationResult | void>, onSettled?: () => void) => {
     setWaiting(true)
+    setRestarting(false)
     setOffline(false)
     try {
       const result = await action()
       if (result?.restarting) {
+        if (mounted.current) setRestarting(true)
         // Reloads the page on success; throws on timeout.
         await waitForPanelRestart(() => {
           if (mounted.current) setOffline(true)
         })
         return
       }
-      if (mounted.current) setWaiting(false)
+      if (mounted.current) {
+        setWaiting(false)
+        setRestarting(false)
+      }
       onSettled?.()
     } catch (error) {
-      if (mounted.current) setWaiting(false)
+      if (mounted.current) {
+        setWaiting(false)
+        setRestarting(false)
+      }
       throw error
     }
   }, [])
 
-  return { waiting, offline, run }
+  return { waiting, restarting, offline, run }
 }

@@ -107,8 +107,8 @@ export default function SettingsPage() {
           {settings && section === 'devices' ? <DevicesSection settings={settings} restartGate={restartGate} onChanged={() => void reload()} /> : null}
 
           {settings && section === 'collection' ? (
-            <Card title="采集设置" sub="修改后自动重启采集服务">
-              <CollectionForm settings={settings.collection} restartGate={restartGate} />
+            <Card title="采集设置" sub="保存后立即生效，无需重启面板">
+              <CollectionForm settings={settings.collection} restartGate={restartGate} onChanged={() => void reload()} />
             </Card>
           ) : null}
 

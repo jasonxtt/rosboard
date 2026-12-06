@@ -19,7 +19,7 @@ func TestAssemblePolicyRuntimesScopesEnabledUnarchivedDevices(t *testing.T) {
 	defer storage.Close()
 	cfg := config.Config{Devices: []config.DeviceConfig{
 		{ID: "edge-a", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://router-a.invalid", Username: "device-a", Password: "secret-a"}},
-		{ID: "edge-b", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://router-b.invalid", Username: "device-b", Password: "secret-b"}},
+		{ID: "edge-b", Enabled: true, MonitoringEnabled: config.BoolPtr(false), RouterOS: config.RouterOSConfig{BaseURL: "http://router-b.invalid", Username: "device-b", Password: "secret-b"}},
 		{ID: "archived", Enabled: true, Archived: true, RouterOS: config.RouterOSConfig{BaseURL: "http://archived.invalid", Username: "device", Password: "secret"}},
 		{ID: "disabled", RouterOS: config.RouterOSConfig{BaseURL: "http://disabled.invalid", Username: "device", Password: "secret"}},
 		{ID: "no-access", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://no-access.invalid"}},
@@ -36,6 +36,12 @@ func TestAssemblePolicyRuntimesScopesEnabledUnarchivedDevices(t *testing.T) {
 		if applier.Repo.DeviceID() != deviceID {
 			t.Fatalf("%s received repository for %q", deviceID, applier.Repo.DeviceID())
 		}
+	}
+	if manager.ApplierFor("edge-a").SkipBackgroundAccessReconcile {
+		t.Fatal("monitored device edge-a should not skip background access reconcile")
+	}
+	if !manager.ApplierFor("edge-b").SkipBackgroundAccessReconcile {
+		t.Fatal("management-only device edge-b should skip background access reconcile")
 	}
 	for _, deviceID := range []string{"archived", "disabled", "no-access"} {
 		if manager.ApplierFor(deviceID) != nil {

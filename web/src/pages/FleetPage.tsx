@@ -3,7 +3,8 @@ import { formatCount, formatRelativeTime, formatUptime, splitBitRate } from '../
 import { Badge, Button, Card, EmptyState, SearchInput, Skeleton, StatusDot } from '../ui'
 import { useShell } from '../shell/useShell'
 import { useFleetOverview } from '../features/monitoring/hooks'
-import type { FleetDevice } from '../features/monitoring/types'
+import type { FleetDevice, FleetManagedDevice } from '../features/monitoring/types'
+import type { View } from '../shell/views'
 import './fleet.css'
 
 type StatTone = 'accent' | 'ok' | 'err' | 'warn'
@@ -149,6 +150,34 @@ function DeviceRow({ device, onOpen }: { device: FleetDevice; onOpen: (id: strin
   )
 }
 
+function ManagedOnlyRow({ device, onOpenView }: { device: FleetManagedDevice; onOpenView: (id: string, view: View) => void }) {
+  return (
+    <Card className="fleet-row fleet-managed-row">
+      <div className="fleet-managed-grid">
+        <div className="fleet-id">
+          <strong>
+            <StatusDot tone="neutral" />
+            {device.name}
+            <Badge tone="accent">仅管理</Badge>
+          </strong>
+          <small className="faint">{device.address || '未设置地址'} · 未开启实时状态采集</small>
+        </div>
+        <div className="fleet-managed-actions">
+          <Button size="sm" onClick={() => onOpenView(device.id, 'containers')}>
+            容器管理
+          </Button>
+          <Button size="sm" onClick={() => onOpenView(device.id, 'policy-routing')}>
+            策略路由
+          </Button>
+          <Button size="sm" onClick={() => onOpenView(device.id, 'access-control')}>
+            访问控制
+          </Button>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
 function FleetSkeleton() {
   return (
     <>
@@ -189,12 +218,26 @@ export default function FleetPage() {
     )
   }, [data, query])
 
+  const filteredManaged = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    const devices = data?.managedOnlyDevices ?? []
+    if (!keyword) return devices
+    return devices.filter((device) => [device.name, device.address].join(' ').toLowerCase().includes(keyword))
+  }, [data, query])
+
   const openDevice = (id: string) => {
     selectDevice(id)
     navigate('overview')
   }
 
+  const openDeviceView = (id: string, target: View) => {
+    selectDevice(id)
+    navigate(target)
+  }
+
   const firstLoad = loading && !data
+  const managedTotal = data?.managedOnlyDevices.length ?? 0
+  const hasAnyDevice = (data?.devices.length ?? 0) + managedTotal > 0
 
   return (
     <div className="page">
@@ -230,13 +273,13 @@ export default function FleetPage() {
       ) : (
         <>
           <div className="fleet-stats">
-            <StatCard label="全部设备" value={data.totalDevices} sub="已纳管设备" tone="accent" icon="▦" />
+            <StatCard label="监控设备" value={data.totalDevices} sub={managedTotal > 0 ? `另 ${managedTotal} 台仅管理` : '已开启状态采集'} tone="accent" icon="▦" />
             <StatCard label="在线" value={data.onlineDevices} sub="采集正常" tone="ok" icon="✓" />
             <StatCard label="离线" value={data.offlineDevices} sub={data.offlineDevices > 0 ? '需要检查连接' : '无离线设备'} tone="err" icon="⏻" />
             <StatCard label="告警" value={data.alertDevices} sub={data.alertDevices > 0 ? '存在待关注告警' : '一切正常'} tone="warn" icon="⚠" />
           </div>
 
-          {data.devices.length === 0 ? (
+          {!hasAnyDevice ? (
             <Card>
               <EmptyState
                 icon="🌐"
@@ -246,16 +289,36 @@ export default function FleetPage() {
                 onAction={() => navigate('settings')}
               />
             </Card>
-          ) : filtered.length === 0 ? (
+          ) : filtered.length === 0 && filteredManaged.length === 0 ? (
             <Card>
               <EmptyState icon="⌕" title="没有匹配的设备" description={`没有名称或地址包含「${query.trim()}」的设备。`} />
             </Card>
           ) : (
-            <div className="fleet-rows">
-              {filtered.map((device) => (
-                <DeviceRow key={device.id} device={device} onOpen={openDevice} />
-              ))}
-            </div>
+            <>
+              {filtered.length > 0 ? (
+                <div className="fleet-rows">
+                  {filtered.map((device) => (
+                    <DeviceRow key={device.id} device={device} onOpen={openDevice} />
+                  ))}
+                </div>
+              ) : null}
+
+              {filteredManaged.length > 0 ? (
+                <section className="fleet-managed-section" aria-label="仅管理设备">
+                  <div className="fleet-managed-head">
+                    <h2>仅管理设备</h2>
+                    <span className="faint">
+                      {filteredManaged.length} 台 · 未开启实时状态采集，不计入上方在线与告警统计
+                    </span>
+                  </div>
+                  <div className="fleet-rows">
+                    {filteredManaged.map((device) => (
+                      <ManagedOnlyRow key={device.id} device={device} onOpenView={openDeviceView} />
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </>
           )}
         </>
       )}

@@ -31,7 +31,12 @@ type PolledData<T> = {
  * deps while busy queues exactly one follow-up load), state updates guarded
  * against unmount, errors never clear the last good data.
  */
-function usePolledData<T>(load: () => Promise<T>, refreshMs: number, deps: readonly unknown[]): PolledData<T> {
+function usePolledData<T>(
+  load: () => Promise<T>,
+  refreshMs: number,
+  deps: readonly unknown[],
+  enabled = true,
+): PolledData<T> {
   const [state, setState] = useState<{ data: T | null; loading: boolean; error: string | null }>({
     data: null,
     loading: true,
@@ -42,6 +47,9 @@ function usePolledData<T>(load: () => Promise<T>, refreshMs: number, deps: reado
   const queuedRef = useRef(false)
   const loadRef = useRef(load)
   loadRef.current = load
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
+  const seqRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -50,7 +58,16 @@ function usePolledData<T>(load: () => Promise<T>, refreshMs: number, deps: reado
     }
   }, [])
 
+  useEffect(() => {
+    if (!enabled) {
+      seqRef.current += 1
+      queuedRef.current = false
+      setState((current) => (current.error !== null ? { data: current.data, loading: current.loading, error: null } : current))
+    }
+  }, [enabled])
+
   const reload = useCallback(async () => {
+    if (!enabledRef.current) return
     if (inFlightRef.current) {
       queuedRef.current = true
       return
@@ -59,25 +76,37 @@ function usePolledData<T>(load: () => Promise<T>, refreshMs: number, deps: reado
     try {
       do {
         queuedRef.current = false
+        if (!enabledRef.current) return
+        const seq = ++seqRef.current
         try {
           const result = await loadRef.current()
-          if (mountedRef.current) setState({ data: result, loading: false, error: null })
+          if (mountedRef.current && enabledRef.current && seqRef.current === seq) {
+            setState({ data: result, loading: false, error: null })
+          }
         } catch (cause) {
-          if (mountedRef.current) {
+          if (mountedRef.current && enabledRef.current && seqRef.current === seq) {
             setState((current) => ({ data: current.data, loading: false, error: errorMessage(cause) }))
           }
         }
-      } while (queuedRef.current)
+      } while (queuedRef.current && enabledRef.current)
     } finally {
       inFlightRef.current = false
     }
   }, [])
 
-  const fire = useCallback(() => void reload(), [reload])
+  const fire = useCallback(() => {
+    if (!enabledRef.current) return
+    void reload()
+  }, [reload])
 
-  usePolling(fire, refreshMs, deps)
+  usePolling(fire, enabled ? refreshMs : 0, [enabled, ...deps])
 
-  return { data: state.data, loading: state.loading, error: state.error, reload: fire }
+  return {
+    data: state.data,
+    loading: enabled ? state.loading : false,
+    error: enabled ? state.error : null,
+    reload: fire,
+  }
 }
 
 /** GET /api/fleet-overview — all devices, not device-scoped. */
@@ -87,35 +116,46 @@ export function useFleetOverview(refreshMs: number, reloadNonce: number): Polled
 
 /** GET /api/realtime — Overview shape for the selected device. */
 export function useRealtimeOverview(deviceId: string, refreshMs: number, reloadNonce: number): PolledData<Overview> {
-  return usePolledData(useCallback(() => fetchRealtime(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce])
+  return usePolledData(useCallback(() => fetchRealtime(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce], Boolean(deviceId))
 }
 
 /** GET /api/traffic-history?window= — switching window keeps the old samples until fresh ones land. */
-export function useTrafficHistory(deviceId: string, window: ChartWindow, refreshMs: number, reloadNonce: number): PolledData<TrafficHistory> {
+export function useTrafficHistory(
+  deviceId: string,
+  window: ChartWindow,
+  refreshMs: number,
+  reloadNonce: number,
+  enabled = true,
+): PolledData<TrafficHistory> {
   return usePolledData(
     useCallback(() => fetchTrafficHistory(deviceId, window), [deviceId, window]),
     refreshMs,
     [deviceId, window, reloadNonce],
+    Boolean(deviceId) && enabled,
   )
 }
 
 /** GET /api/terminals — live terminal list for the overview grid. */
 export function useTerminalList(deviceId: string, refreshMs: number, reloadNonce: number): PolledData<Terminal[]> {
-  return usePolledData(useCallback(() => fetchTerminals(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce])
+  return usePolledData(useCallback(() => fetchTerminals(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce], Boolean(deviceId))
 }
 
 /** GET /api/interfaces — live interface list for the overview table. */
 export function useInterfaceList(deviceId: string, refreshMs: number, reloadNonce: number): PolledData<InterfaceStatus[]> {
-  return usePolledData(useCallback(() => fetchInterfaces(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce])
+  return usePolledData(useCallback(() => fetchInterfaces(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce], Boolean(deviceId))
 }
 
 /** One-shot GET /api/settings subset (setup choices, collection interval display). */
-export function useSettingsSummary(): { summary: SettingsSummary | null; loading: boolean; reload: () => void } {
+export function useSettingsSummary(enabled = true): { summary: SettingsSummary | null; loading: boolean; reload: () => void } {
   const [summary, setSummary] = useState<SettingsSummary | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
   const [nonce, setNonce] = useState(0)
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      return
+    }
     let cancelled = false
     setLoading(true)
     fetchSettingsSummary()
@@ -131,7 +171,7 @@ export function useSettingsSummary(): { summary: SettingsSummary | null; loading
     return () => {
       cancelled = true
     }
-  }, [nonce])
+  }, [enabled, nonce])
 
   return { summary, loading, reload: useCallback(() => setNonce((value) => value + 1), []) }
 }

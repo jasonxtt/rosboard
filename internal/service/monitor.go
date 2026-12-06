@@ -81,6 +81,90 @@ func (m *Monitor) SetApplicationResolver(resolver *ApplicationResolver) {
 	m.applicationResolver = resolver
 }
 
+// SeedSnapshot initializes the monitor's in-memory snapshot from a previous
+// instance during a hot-reload so UI callers never flash empty while the first
+// fresh poll is in flight.
+func (m *Monitor) SeedSnapshot(snapshot model.DashboardSnapshot) {
+	if snapshot.Overview.UpdatedAt.IsZero() {
+		return
+	}
+	m.mu.Lock()
+	m.snapshot = snapshot
+	m.mu.Unlock()
+}
+
+// SeedFrom copies warm in-memory state (snapshot, terminal details, scopes,
+// router addresses, and route matcher) from a previous monitor instance during
+// a hot-reload so dashboard and /api/terminals/{id} callers never flash empty
+// or transiently 404 while the first fresh poll is in flight.
+func (m *Monitor) SeedFrom(prev *Monitor) {
+	if m == nil || prev == nil || prev == m {
+		return
+	}
+	snapshot := prev.Snapshot()
+	if snapshot.Overview.UpdatedAt.IsZero() {
+		return
+	}
+	snapshot.TerminalScopeSummaries = maps.Clone(snapshot.TerminalScopeSummaries)
+
+	prev.mu.RLock()
+	details := cloneTerminalDetails(prev.terminalDetails)
+	tScope := cloneInternalTerminalScope(prev.terminalScope)
+	trScope := cloneInternalTrafficScope(prev.trafficScope)
+	routerAddrs := cloneRouterAddresses(prev.routerAddresses)
+	ratesAt := prev.terminalRatesAt
+	prev.mu.RUnlock()
+	routeLookup := prev.currentRouteMatcher()
+
+	m.mu.Lock()
+	m.snapshot = snapshot
+	m.terminalDetails = details
+	m.terminalScope = tScope
+	m.trafficScope = trScope
+	m.routerAddresses = routerAddrs
+	m.terminalRatesAt = ratesAt
+	m.mu.Unlock()
+
+	m.routeMu.Lock()
+	m.routeLookup = routeLookup
+	m.routeMu.Unlock()
+}
+
+func cloneInternalTerminalScope(scope terminalScope) terminalScope {
+	cloned := terminalScope{
+		Mode:             scope.Mode,
+		Legacy:           scope.Legacy,
+		OverridesApplied: scope.OverridesApplied,
+		Prefixes:         append([]TerminalPrefix(nil), scope.Prefixes...),
+		Warnings:         append([]string(nil), scope.Warnings...),
+	}
+	if len(scope.Interfaces) > 0 {
+		cloned.Interfaces = make(map[string]InterfaceEvidence, len(scope.Interfaces))
+		for name, ev := range scope.Interfaces {
+			ev.Reasons = append([]string(nil), ev.Reasons...)
+			cloned.Interfaces[name] = ev
+		}
+	}
+	return cloned
+}
+
+func cloneInternalTrafficScope(scope trafficScope) trafficScope {
+	cloned := trafficScope{
+		Mode:             scope.Mode,
+		Legacy:           scope.Legacy,
+		OverridesApplied: scope.OverridesApplied,
+		Warnings:         append([]string(nil), scope.Warnings...),
+	}
+	if len(scope.Interfaces) > 0 {
+		cloned.Interfaces = make([]TrafficInterface, len(scope.Interfaces))
+		for i, item := range scope.Interfaces {
+			item.Reasons = append([]string(nil), item.Reasons...)
+			cloned.Interfaces[i] = item
+		}
+	}
+	return cloned
+}
+
 func (m *Monitor) ViewerHeartbeat() time.Time {
 	activeUntil, becameActive := m.markViewerActive(time.Now())
 	if becameActive {
@@ -710,6 +794,17 @@ func (m *Monitor) Snapshot() model.DashboardSnapshot {
 	return snapshot
 }
 
+func cloneTerminalDetail(detail model.TerminalDetail) model.TerminalDetail {
+	detail.Terminal = cloneTerminal(detail.Terminal)
+	detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
+	detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
+	detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
+	detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
+	detail.FamilySummaries = cloneTerminalSummaries(detail.FamilySummaries)
+	detail.FamilyFlows = cloneFamilyFlows(detail.FamilyFlows)
+	return detail
+}
+
 func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -718,11 +813,7 @@ func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	if !ok {
 		return model.TerminalDetail{}, false
 	}
-	detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
-	detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
-	detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
-	detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
-	return detail, true
+	return cloneTerminalDetail(detail), true
 }
 
 func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName string) (model.TerminalDetail, error) {
@@ -748,12 +839,14 @@ func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName str
 		return model.TerminalDetail{}, store.ErrTerminalNotFound
 	}
 	applyTerminalMetadata(&detail.Terminal, customName)
+	updatedSummaries := make(map[string]model.Terminal, len(detail.FamilySummaries))
 	for family, summary := range detail.FamilySummaries {
 		applyTerminalMetadata(&summary, customName)
-		detail.FamilySummaries[family] = summary
+		updatedSummaries[family] = summary
 	}
+	detail.FamilySummaries = updatedSummaries
 	m.terminalDetails[id] = detail
-	return detail, nil
+	return cloneTerminalDetail(detail), nil
 }
 
 func mergeLatestTerminalMetadata(terminals []model.Terminal, details map[string]model.TerminalDetail, currentDetails map[string]model.TerminalDetail) {

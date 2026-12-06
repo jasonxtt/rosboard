@@ -31,8 +31,8 @@ type ManualAddWizardProps = {
   onSaved: (action: () => Promise<MutationResult>) => Promise<void>
   /** Edit mode: close the editor without saving. */
   onCancelEdit?: () => void
-  /** Edit mode: archive request (parent owns the confirm + mutation). */
-  onArchive?: (device: SettingsDevice) => void
+  /** Edit mode: delete request (parent owns the confirm + mutation). */
+  onDelete?: (device: SettingsDevice) => void
   busy: boolean
 }
 
@@ -42,11 +42,12 @@ type ProbeFeedback = { tone: 'pending' | 'success' | 'error'; message: string }
  * 手动添加 wizard and device editor: connection form → test-connection →
  * VerificationDialog (identity, WAN/LAN, advanced overrides + live preview)
  * → save POST/PUT /api/devices. Edit mode adds the topology/scope readout,
- * the account permission card and the archive action.
+ * the account permission card and the delete action.
  */
-export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy }: ManualAddWizardProps) {
+export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy }: ManualAddWizardProps) {
   const editing = Boolean(device)
   const [form, setForm] = useState<DeviceFormDraft>(() => deviceFormDraft(device))
+  const [monitoringEnabled, setMonitoringEnabled] = useState<boolean>(() => (device ? device.monitoringEnabled : true))
   const [scopeDraft, setScopeDraft] = useState<ScopeOverrideDraft>(() => (device ? scopeOverrideDraftFromDevice(device) : emptyScopeOverrideDraft))
   const [passwordVisible, setPasswordVisible] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -68,9 +69,15 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
     [],
   )
 
-  // Edit mode: load the runtime auto-detected scope for the readout.
+  // Edit mode: load the runtime auto-detected scope for the readout only when
+  // background monitoring is active for this device.
   useEffect(() => {
-    if (!device) return
+    if (!device || !device.enabled || !device.monitoringEnabled) {
+      setScopeSnapshot(null)
+      setScopeLoading(false)
+      setScopeError(null)
+      return
+    }
     let cancelled = false
     setScopeLoading(true)
     setScopeError(null)
@@ -179,7 +186,8 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
     const scopes = scopeConfigsFromOverrides(scopeDraft)
     const payload = {
       name: form.name.trim(),
-      enabled: device?.enabled ?? true,
+      enabled: true,
+      monitoringEnabled,
       scheme: form.scheme,
       host: form.host.trim(),
       port: form.port,
@@ -195,7 +203,8 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
     }
     try {
       await onSaved(() => (device ? updateDevice(device.id, payload) : createDevice(payload)))
-      // Success path restarts the panel and reloads the page.
+      setVerification(null)
+      setSaving(false)
     } catch (saveError) {
       if (saveError instanceof ApiError && saveError.code === 'verification_required') {
         setDialogError('检测结果已过期，请返回重新检测。')
@@ -279,14 +288,21 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
                   <h4>拓扑与范围</h4>
                   <p className="faint">系统根据 RouterOS 拓扑自动识别采集线路、LAN 接口与终端网段。</p>
                 </div>
-                <Badge tone="accent">
-                  {scopeLoading
-                    ? '正在读取…'
-                    : scopeError
-                      ? '范围读取失败'
-                      : `${snapshotTraffic?.interfaces.length ?? 0} 条上网线路 · ${snapshotLan.length} 个 LAN 接口 · ${snapshotPrefixes.length} 个网段`}
+                <Badge tone={!device.enabled || !device.monitoringEnabled ? 'neutral' : 'accent'}>
+                  {!device.enabled
+                    ? '设备未启用'
+                    : !device.monitoringEnabled
+                      ? '仅管理模式'
+                      : scopeLoading
+                        ? '正在读取…'
+                        : scopeError
+                          ? '范围读取失败'
+                          : `${snapshotTraffic?.interfaces.length ?? 0} 条上网线路 · ${snapshotLan.length} 个 LAN 接口 · ${snapshotPrefixes.length} 个网段`}
                 </Badge>
               </div>
+              {device.enabled && !device.monitoringEnabled ? (
+                <p className="faint">当前设备处于仅管理模式，未开启后台状态采集；开启状态采集后将自动识别上网线路与本地终端范围。</p>
+              ) : null}
               {scopeLoading ? <Skeleton lines={3} height={12} /> : null}
               {scopeError ? (
                 <p className="form-error" role="alert">
@@ -393,9 +409,9 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
         )}
 
         <div className="form-actions">
-          {editing && device && onArchive ? (
-            <Button variant="danger" disabled={busy || testing || saving} onClick={() => onArchive(device)}>
-              归档设备
+          {editing && device && onDelete ? (
+            <Button variant="danger" disabled={busy || testing || saving} onClick={() => onDelete(device)}>
+              删除设备
             </Button>
           ) : null}
           <span className="form-actions-spacer" />
@@ -416,10 +432,12 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onArchive, busy
           scopeDraft={scopeDraft}
           onScopeChange={handleScopeChange}
           scopePreviewing={scopePreviewing}
+          monitoringEnabled={monitoringEnabled}
+          onMonitoringChange={setMonitoringEnabled}
           busy={saving || busy}
           error={dialogError}
-          confirmLabel="确认保存并启动采集"
-          busyLabel="正在保存并启动…"
+          confirmLabel={monitoringEnabled ? '确认保存并启动采集' : '确认保存（仅管理模式）'}
+          busyLabel={monitoringEnabled ? '正在保存并启动…' : '正在保存…'}
           onCancel={() => {
             if (!saving && !busy) {
               setVerification(null)

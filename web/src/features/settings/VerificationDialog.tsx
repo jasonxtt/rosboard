@@ -1,4 +1,4 @@
-import { Badge, Button, Modal } from '../../ui'
+import { Badge, Button, Modal, Toggle } from '../../ui'
 import type { VerificationResult } from './api'
 import type { ScopeOverrideDraft } from './drafts'
 import { ScopeEditor } from './ScopeEditor'
@@ -8,6 +8,8 @@ type VerificationDialogProps = {
   scopeDraft: ScopeOverrideDraft
   onScopeChange: (field: keyof ScopeOverrideDraft, value: string) => void
   scopePreviewing: boolean
+  monitoringEnabled?: boolean
+  onMonitoringChange?: (next: boolean) => void
   busy: boolean
   error: string | null
   confirmLabel: string
@@ -26,6 +28,8 @@ export function VerificationDialog({
   scopeDraft,
   onScopeChange,
   scopePreviewing,
+  monitoringEnabled = true,
+  onMonitoringChange,
   busy,
   error,
   confirmLabel,
@@ -52,7 +56,21 @@ export function VerificationDialog({
   return (
     <Modal open persistent onClose={busy ? () => undefined : onCancel} title="连接验证结果" maxWidth={720}>
       <div className="verify-dialog">
-        <p className="faint">确认检测到的 WAN / LAN 范围后保存设备。</p>
+        <p className="faint">
+          {monitoringEnabled
+            ? '确认检测到的 WAN / LAN 范围后保存设备。'
+            : '当前将以「仅管理模式」保存：不启动后台实时监控采集，容器管理、策略路由与访问控制均可按需使用。'}
+        </p>
+
+        {onMonitoringChange ? (
+          <div className="verify-mode-bar">
+            <div className="verify-mode-copy">
+              <strong>开启状态监控采集</strong>
+              <small className="faint">关闭后不运行后台轮询，仅在打开容器/策略页面时按需连接 RouterOS。</small>
+            </div>
+            <Toggle checked={monitoringEnabled} disabled={busy} label="开启状态监控采集" onChange={onMonitoringChange} />
+          </div>
+        ) : null}
 
         <div className="verify-identity">
           <div className="verify-identity-card">

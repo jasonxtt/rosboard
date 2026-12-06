@@ -16,6 +16,8 @@ import (
 	"rosboard/internal/accesscontrol"
 	"rosboard/internal/config"
 	"rosboard/internal/policyv2"
+	"rosboard/internal/routeros"
+	"rosboard/internal/service"
 	"rosboard/internal/store"
 	"rosboard/internal/subject"
 )
@@ -173,7 +175,12 @@ func (s *Server) serveAccessOverview(writer http.ResponseWriter, request *http.R
 		ruleResponses = append(ruleResponses, buildAccessRuleResponse(rule, members, terminals, state, policyState, targetLists))
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{
-		"device":      map[string]any{"id": device.device.ID, "name": device.device.Name, "enabled": device.device.Enabled},
+		"device": map[string]any{
+			"id":                device.device.ID,
+			"name":              device.device.Name,
+			"enabled":           device.device.Enabled,
+			"monitoringEnabled": device.device.MonitoringFlag(),
+		},
 		"rules":       ruleResponses,
 		"targetLists": targetLists,
 		"terminals":   terminalResponses,
@@ -686,16 +693,26 @@ func (s *Server) accessTerminals(deviceID string) []accesscontrol.Terminal {
 	if s.accessTerminalsFn != nil {
 		return s.accessTerminalsFn(deviceID)
 	}
-	if s.manager == nil {
+	if s.manager != nil {
+		terminals := s.manager.AccessTerminals(deviceID)
+		result := make([]accesscontrol.Terminal, 0, len(terminals))
+		for _, terminal := range terminals {
+			result = append(result, accesscontrol.Terminal{
+				ID: terminal.ID, DisplayName: terminal.DisplayName, MACAddress: terminal.MACAddress,
+				IPv4: nonNilStrings(terminal.IPv4), IPv6: nonNilStrings(terminal.IPv6),
+			})
+		}
+		return result
+	}
+	device, found := s.configSnapshot().Device(deviceID)
+	if !found || !device.ManagedEnabled() {
 		return []accesscontrol.Terminal{}
 	}
-	monitor, err := s.manager.Monitor(deviceID)
-	if err != nil {
-		return []accesscontrol.Terminal{}
-	}
-	snapshot := monitor.Snapshot()
-	result := make([]accesscontrol.Terminal, 0, len(snapshot.Terminals))
-	for _, terminal := range snapshot.Terminals {
+	client := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
+	defer client.CloseIdleConnections()
+	terminals, _, _ := service.DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
+	result := make([]accesscontrol.Terminal, 0, len(terminals))
+	for _, terminal := range terminals {
 		result = append(result, accesscontrol.Terminal{
 			ID: terminal.ID, DisplayName: terminal.DisplayName, MACAddress: terminal.MACAddress,
 			IPv4: nonNilStrings(terminal.IPv4), IPv6: nonNilStrings(terminal.IPv6),

@@ -302,9 +302,23 @@ func (s *Server) serveSetupComplete(writer http.ResponseWriter, request *http.Re
 		writeAPIError(writer, http.StatusInternalServerError, "setup_completion_failed", "failed to complete setup")
 		return
 	}
-	restarting := !payload.SkipRouterOS && s.restart != nil
+	restarting := false
 	if !payload.SkipRouterOS {
-		s.scheduleRestart()
+		if s.runtimeSync != nil && s.runtimeSync.SyncDevice != nil {
+			cfg := s.configSnapshot()
+			for _, device := range cfg.Devices {
+				if err := s.runtimeSync.SyncDevice(cfg, device); err != nil {
+					if s.restart != nil {
+						s.scheduleRestart()
+						restarting = true
+					}
+					break
+				}
+			}
+		} else if s.restart != nil {
+			s.scheduleRestart()
+			restarting = true
+		}
 	}
 	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "phase": "ready", "restarting": restarting})
 }

@@ -140,13 +140,42 @@ type DeviceConfig struct {
 	ID                  string                   `yaml:"id"`
 	Name                string                   `yaml:"name"`
 	Enabled             bool                     `yaml:"enabled"`
-	Archived            bool                     `yaml:"archived,omitempty"`
-	SortOrder           int                      `yaml:"sort_order,omitempty"`
-	ManagedAccount      *ManagedRouterOSAccount  `yaml:"managed_account,omitempty"`
-	RouterOS            RouterOSConfig           `yaml:"routeros"`
-	ProtocolAnalysis    bool                     `yaml:"protocol_analysis"`
-	FeatureLibrary      FeatureLibraryConfig     `yaml:"feature_library,omitempty"`
-	MosDNS              MosDNSConfig             `yaml:"mosdns,omitempty"`
+	// MonitoringEnabled controls background monitoring/collection independently
+	// of device management. When nil (legacy configs), it defaults to Enabled.
+	MonitoringEnabled *bool                   `yaml:"monitoring_enabled,omitempty"`
+	Archived          bool                    `yaml:"archived,omitempty"`
+	SortOrder         int                     `yaml:"sort_order,omitempty"`
+	ManagedAccount    *ManagedRouterOSAccount `yaml:"managed_account,omitempty"`
+	RouterOS          RouterOSConfig          `yaml:"routeros"`
+	ProtocolAnalysis  bool                    `yaml:"protocol_analysis"`
+	FeatureLibrary    FeatureLibraryConfig    `yaml:"feature_library,omitempty"`
+	MosDNS            MosDNSConfig            `yaml:"mosdns,omitempty"`
+}
+
+func BoolPtr(value bool) *bool { return &value }
+
+// MonitoringFlag returns the persisted monitoring/collection preference,
+// defaulting to Enabled for legacy configs that predate MonitoringEnabled.
+func (d DeviceConfig) MonitoringFlag() bool {
+	if !d.Enabled {
+		return false
+	}
+	if d.MonitoringEnabled == nil {
+		return true
+	}
+	return *d.MonitoringEnabled
+}
+
+// ManagedEnabled reports whether this device is active for on-demand host
+// management (containers, policy routing, access control, target library, etc.).
+func (d DeviceConfig) ManagedEnabled() bool {
+	return d.Enabled && !d.Archived && d.RouterOS.Configured()
+}
+
+// CollectEnabled reports whether this device runs background real-time
+// monitoring/collection and MosDNS synchronization.
+func (d DeviceConfig) CollectEnabled() bool {
+	return d.ManagedEnabled() && d.MonitoringFlag()
 }
 
 type ManagedRouterOSAccount struct {

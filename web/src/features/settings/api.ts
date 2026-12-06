@@ -135,6 +135,7 @@ export type SettingsDevice = {
   id: string
   name: string
   enabled: boolean
+  monitoringEnabled: boolean
   archived: boolean
   scheme: 'http' | 'https'
   host: string
@@ -319,10 +320,13 @@ function parseTerminalScopePreview(value: unknown): TerminalScopePreview {
 export function parseSettingsDevice(value: unknown): SettingsDevice {
   const o = safeObject(value)
   const mosdns = safeObject(o.mosdns)
+  const enabled = safeBoolean(o.enabled)
+  const monitoringEnabled = typeof o.monitoringEnabled === 'boolean' ? o.monitoringEnabled : enabled
   return {
     id: safeString(o.id),
     name: safeString(o.name),
-    enabled: safeBoolean(o.enabled),
+    enabled,
+    monitoringEnabled,
     archived: safeBoolean(o.archived),
     scheme: safeString(o.scheme) === 'https' ? 'https' : 'http',
     host: safeString(o.host),
@@ -510,6 +514,7 @@ export function fetchDeviceScope(deviceId: string): Promise<DeviceScopeSnapshot>
 export type DeviceSavePayload = {
   name: string
   enabled: boolean
+  monitoringEnabled?: boolean
   scheme: 'http' | 'https'
   host: string
   port: number
@@ -563,6 +568,13 @@ export function reorderDevices(deviceIds: string[]): Promise<MutationResult> {
   return apiPut('/api/devices/reorder', { deviceIds }, parseMutationResult)
 }
 
+export function deleteDevice(deviceId: string, confirmation: string): Promise<MutationResult & { cleanup: RouterOSCleanup | null }> {
+  return apiDeleteWithBody(`/api/devices/${encodeURIComponent(deviceId)}/data`, { confirmation }, (value: unknown) => {
+    const o = safeObject(value)
+    return { restarting: safeBoolean(o.restarting), cleanup: parseRouterOSCleanup(o.cleanup) }
+  })
+}
+
 export function archiveDevice(deviceId: string): Promise<MutationResult & { cleanup: RouterOSCleanup | null }> {
   return apiDelete(`/api/devices/${encodeURIComponent(deviceId)}`, (value: unknown) => {
     const o = safeObject(value)
@@ -607,6 +619,7 @@ export function completeOnboardingSession(
     verificationToken?: string
     trafficScope: TrafficScopeConfig
     terminalScope: TerminalScopeConfig
+    monitoringEnabled?: boolean
     completeOnboarding: boolean
     deferRestart: boolean
   },
