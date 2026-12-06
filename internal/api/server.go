@@ -27,6 +27,7 @@ import (
 	"rosboard/internal/config"
 	"rosboard/internal/containers"
 	"rosboard/internal/diagnostics"
+	"rosboard/internal/model"
 	"rosboard/internal/policy"
 	"rosboard/internal/policyv2"
 	"rosboard/internal/routeros"
@@ -523,6 +524,24 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 		writeJSON(writer, http.StatusOK, map[string]any{"capabilities": monitor.Snapshot().Capabilities})
 	case "/api/dashboard":
 		writeJSON(writer, http.StatusOK, monitor.Snapshot())
+	case "/api/shell-summary":
+		if request.Method != http.MethodGet {
+			methodNotAllowed(writer, http.MethodGet)
+			return
+		}
+		snapshot := monitor.Snapshot()
+		alerts := snapshot.Alerts
+		if alerts == nil {
+			alerts = []model.AlertEvent{}
+		}
+		warnings := snapshot.Warnings
+		if warnings == nil {
+			warnings = []string{}
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{
+			"alerts":   alerts,
+			"warnings": warnings,
+		})
 	case "/api/settings":
 		writeJSON(writer, http.StatusOK, s.settingsResponse())
 	case "/api/load":
@@ -1706,13 +1725,19 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 }
 
 func (s *Server) serveApp(writer http.ResponseWriter, request *http.Request) {
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	writer.Header().Set("X-Frame-Options", "DENY")
+	writer.Header().Set("Referrer-Policy", "same-origin")
+
 	cleanPath := path.Clean(strings.TrimPrefix(request.URL.Path, "/"))
 	if cleanPath == "." || cleanPath == "/" {
 		cleanPath = "index.html"
 	}
 
 	if _, err := fs.Stat(s.assets, cleanPath); err == nil {
-		if cleanPath == "index.html" || strings.HasPrefix(cleanPath, "assets/") {
+		if strings.HasPrefix(cleanPath, "assets/") {
+			writer.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if cleanPath == "index.html" {
 			writer.Header().Set("Cache-Control", "no-cache")
 		}
 		s.fileServer.ServeHTTP(writer, request)

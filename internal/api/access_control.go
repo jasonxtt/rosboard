@@ -709,7 +709,8 @@ func (s *Server) accessTerminals(deviceID string) []accesscontrol.Terminal {
 		return []accesscontrol.Terminal{}
 	}
 	client := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
-	terminals, _ := service.DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
+	defer client.CloseIdleConnections()
+	terminals, _, _ := service.DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
 	result := make([]accesscontrol.Terminal, 0, len(terminals))
 	for _, terminal := range terminals {
 		result = append(result, accesscontrol.Terminal{

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHTTPErrorIncludesBoundedSanitizedRouterOSDetail(t *testing.T) {
@@ -208,5 +212,112 @@ func TestIPPoolsAndExpandedDHCPLeaseFields(t *testing.T) {
 	lease := leases[0]
 	if lease.ID != "*2" || lease.ExpiresAfter != "1d2h3m4s" || lease.LastSeen != "5m10s" || lease.Dynamic != "true" || lease.ActiveAddress != "10.0.0.20" || lease.ActiveMACAddress != "AA:BB:CC:DD:EE:FF" || lease.Blocked != "false" || lease.Disabled != "false" {
 		t.Fatalf("lease fields not mapped: %#v", lease)
+	}
+}
+
+func TestClientReusesKeepAliveConnectionsAndIsolatesDefaultTransport(t *testing.T) {
+	// Ensure HTTP_PROXY in the environment never hijacks LAN RouterOS requests.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+
+	var newConns atomic.Int64
+	var lastRemoteAddr atomic.Value
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		lastRemoteAddr.Store(request.RemoteAddr)
+		writer.Header().Set("Content-Type", "application/json")
+		// Trailing newline tests that bounded body draining still lets the transport reuse the connection.
+		_, _ = writer.Write([]byte("{\"board-name\":\"RB5009\",\"version\":\"7.18\"}\n"))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	client := NewClient(server.URL, "admin", "secret")
+	defer client.CloseIdleConnections()
+
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		t.Fatalf("expected dedicated *http.Transport, got %T", client.httpClient.Transport)
+	}
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && transport == defaultTransport {
+		t.Fatal("client must not share http.DefaultTransport directly")
+	}
+	if transport.Proxy != nil {
+		t.Fatal("client transport Proxy must be nil to bypass HTTP_PROXY")
+	}
+	if transport.IdleConnTimeout != 20*time.Second || transport.MaxIdleConns != 16 || transport.MaxIdleConnsPerHost != 8 {
+		t.Fatalf("unexpected transport pool settings: idle=%v maxIdle=%d maxIdlePerHost=%d",
+			transport.IdleConnTimeout, transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
+	}
+
+	// Verify DefaultTransport still has its own Proxy function and is not mutated.
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && defaultTransport != nil {
+		if defaultTransport.Proxy == nil {
+			t.Fatal("http.DefaultTransport.Proxy was unexpectedly cleared")
+		}
+		if defaultTransport.MaxIdleConns == 16 && defaultTransport.MaxIdleConnsPerHost == 8 && defaultTransport.IdleConnTimeout == 20*time.Second {
+			t.Fatal("http.DefaultTransport settings were unexpectedly overwritten")
+		}
+	}
+
+	var firstAddr string
+	for i := 0; i < 4; i++ {
+		res, err := client.SystemResource(context.Background())
+		if err != nil {
+			t.Fatalf("request %d failed: %v", i, err)
+		}
+		if res.BoardName != "RB5009" {
+			t.Fatalf("request %d unexpected board: %#v", i, res)
+		}
+		addr, _ := lastRemoteAddr.Load().(string)
+		if i == 0 {
+			firstAddr = addr
+		} else if addr != firstAddr {
+			t.Fatalf("request %d used remote addr %q, want reused connection %q", i, addr, firstAddr)
+		}
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("expected 1 TCP connection reused across 4 requests, got %d", got)
+	}
+
+	// Verify an independent client on http.DefaultTransport is unaffected by client.CloseIdleConnections().
+	var defaultNewConns atomic.Int64
+	otherServer := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	otherServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			defaultNewConns.Add(1)
+		}
+	}
+	otherServer.Start()
+	defer otherServer.Close()
+
+	// Temporarily clear HTTP_PROXY for the default client check so http.DefaultTransport talks directly to loopback.
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	defaultClient := &http.Client{Transport: http.DefaultTransport}
+	resp1, err := defaultClient.Get(otherServer.URL)
+	if err != nil {
+		t.Fatalf("default client req 1: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp1.Body)
+	_ = resp1.Body.Close()
+
+	// Closing idle connections on our RouterOS client must NOT close defaultClient's idle connection.
+	client.CloseIdleConnections()
+
+	resp2, err := defaultClient.Get(otherServer.URL)
+	if err != nil {
+		t.Fatalf("default client req 2: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if got := defaultNewConns.Load(); got != 1 {
+		t.Fatalf("expected http.DefaultTransport connection to remain reusable (1 conn), got %d", got)
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"rosboard/internal/accesscontrol"
 	"rosboard/internal/applicationpreset"
 	"rosboard/internal/config"
-	"rosboard/internal/model"
 	"rosboard/internal/routeros"
 	"rosboard/internal/store"
 )
@@ -96,24 +95,36 @@ type FleetDevice struct {
 }
 
 type managedMonitor struct {
-	device        config.DeviceConfig
-	monitor       *Monitor
-	mosdns        *MosDNSSynchronizer
-	mosdnsInitErr string
-	cancel        context.CancelFunc
-	started       bool
-	err           string
+	device               config.DeviceConfig
+	monitor              *Monitor
+	mosdns               *MosDNSSynchronizer
+	mosdnsInitErr        string
+	mosdnsRetentionHours int
+	monitorCancel        context.CancelFunc
+	mosdnsCancel         context.CancelFunc
+	started              bool
+	err                  string
+}
+
+func cancelFuncs(cancels ...context.CancelFunc) {
+	for _, cancel := range cancels {
+		if cancel != nil {
+			cancel()
+		}
+	}
 }
 
 type MonitorManager struct {
-	mu            sync.RWMutex
-	runCtx        context.Context
-	items         map[string]*managedMonitor
-	order         []string
-	logger        *log.Logger
-	storage       *store.Store
-	onDemandMu    sync.Mutex
-	onDemandCache map[string]onDemandSnapshot
+	mu               sync.RWMutex
+	runCtx           context.Context
+	items            map[string]*managedMonitor
+	order            []string
+	logger           *log.Logger
+	storage          *store.Store
+	onDemandMu       sync.Mutex
+	onDemandCache    map[string]onDemandSnapshot
+	onDemandInflight map[string]*onDemandCall
+	onDemandGen      map[string]uint64
 }
 
 func NewMonitorManager(cfg config.Config, storage *store.Store, logger *log.Logger) (*MonitorManager, error) {
@@ -121,16 +132,18 @@ func NewMonitorManager(cfg config.Config, storage *store.Store, logger *log.Logg
 		logger = log.New(io.Discard, "", 0)
 	}
 	manager := &MonitorManager{
-		items:         make(map[string]*managedMonitor),
-		logger:        logger,
-		storage:       storage,
-		onDemandCache: make(map[string]onDemandSnapshot),
+		items:            make(map[string]*managedMonitor),
+		logger:           logger,
+		storage:          storage,
+		onDemandCache:    make(map[string]onDemandSnapshot),
+		onDemandInflight: make(map[string]*onDemandCall),
+		onDemandGen:      make(map[string]uint64),
 	}
 	for _, device := range cfg.Devices {
 		if device.Archived {
 			continue
 		}
-		item, err := manager.buildManagedItem(cfg, device, nil)
+		item, err := manager.buildManagedItem(cfg, device, nil, true)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +153,7 @@ func NewMonitorManager(cfg config.Config, storage *store.Store, logger *log.Logg
 	return manager, nil
 }
 
-func (m *MonitorManager) buildManagedItem(cfg config.Config, device config.DeviceConfig, prevSnapshot *model.DashboardSnapshot) (*managedMonitor, error) {
+func (m *MonitorManager) buildManagedItem(cfg config.Config, device config.DeviceConfig, prevMonitor *Monitor, buildMosDNS bool) (*managedMonitor, error) {
 	item := &managedMonitor{device: device}
 	if device.CollectEnabled() {
 		deviceConfig := cfg
@@ -152,13 +165,14 @@ func (m *MonitorManager) buildManagedItem(cfg config.Config, device config.Devic
 			return nil, fmt.Errorf("open store for device %s: %w", device.ID, err)
 		}
 		item.monitor = NewMonitor(deviceConfig, client, deviceStore, m.logger)
-		if prevSnapshot != nil {
-			item.monitor.SeedSnapshot(*prevSnapshot)
+		if prevMonitor != nil {
+			item.monitor.SeedFrom(prevMonitor)
 		}
 		if device.ProtocolAnalysis && device.MosDNS.Configured() {
 			item.monitor.SetApplicationResolver(NewApplicationResolverWithRegistry(deviceStore, applicationpreset.Default(), true, device.MosDNS.MatchWindowMinutes))
 		}
-		if device.MosDNS.Configured() {
+		if buildMosDNS && device.MosDNS.Configured() {
+			item.mosdnsRetentionHours = cfg.SampleRetentionHours
 			mosdns, err := NewMosDNSSynchronizer(device.MosDNS, deviceStore, m.logger, cfg.SampleRetentionHours)
 			if err != nil {
 				item.mosdnsInitErr = err.Error()
@@ -195,56 +209,76 @@ func (m *MonitorManager) Start(ctx context.Context) {
 
 	var wait sync.WaitGroup
 	for _, item := range items {
-		itemCtx, cancel := context.WithCancel(ctx)
+		var monCtx context.Context
+		var monCancel context.CancelFunc
+		if item.monitor != nil {
+			monCtx, monCancel = context.WithCancel(ctx)
+		}
+		var mosCtx context.Context
+		var mosCancel context.CancelFunc
+		if item.mosdns != nil {
+			mosCtx, mosCancel = context.WithCancel(ctx)
+		}
 		m.mu.Lock()
 		if m.items[item.device.ID] != item {
 			m.mu.Unlock()
-			cancel()
+			cancelFuncs(monCancel, mosCancel)
 			continue
 		}
-		item.cancel = cancel
+		item.monitorCancel = monCancel
+		item.mosdnsCancel = mosCancel
 		m.mu.Unlock()
 
-		if item.mosdns != nil {
-			go item.mosdns.Start(itemCtx)
+		if mosCtx != nil {
+			go item.mosdns.Start(mosCtx)
 		}
-		if item.monitor == nil {
+		if monCtx == nil {
 			continue
 		}
 		wait.Add(1)
-		go func(item *managedMonitor, itemCtx context.Context) {
+		go func(item *managedMonitor, monCtx context.Context) {
 			defer wait.Done()
-			if err := m.startMonitor(itemCtx, item, true); err != nil && itemCtx.Err() == nil {
-				go m.retryMonitor(itemCtx, item)
+			if err := m.startMonitor(monCtx, item, true); err != nil && monCtx.Err() == nil {
+				go m.retryMonitor(monCtx, item)
 			}
-		}(item, itemCtx)
+		}(item, monCtx)
 	}
 	wait.Wait()
 }
 
-func (m *MonitorManager) launchItemAsync(item *managedMonitor, waitPhase bool) {
+func (m *MonitorManager) launchItemAsync(item *managedMonitor, waitPhase bool, startMosDNS bool) {
 	m.mu.Lock()
 	rootCtx := m.runCtx
 	if rootCtx == nil || rootCtx.Err() != nil || m.items[item.device.ID] != item {
 		m.mu.Unlock()
 		return
 	}
-	itemCtx, cancel := context.WithCancel(rootCtx)
-	item.cancel = cancel
+	var monCtx context.Context
+	if item.monitor != nil {
+		var monCancel context.CancelFunc
+		monCtx, monCancel = context.WithCancel(rootCtx)
+		item.monitorCancel = monCancel
+	}
+	var mosCtx context.Context
+	if startMosDNS && item.mosdns != nil {
+		var mosCancel context.CancelFunc
+		mosCtx, mosCancel = context.WithCancel(rootCtx)
+		item.mosdnsCancel = mosCancel
+	}
 	m.mu.Unlock()
 
-	if item.mosdns != nil {
-		go item.mosdns.Start(itemCtx)
+	if mosCtx != nil {
+		go item.mosdns.Start(mosCtx)
 	}
-	if item.monitor == nil {
+	if monCtx == nil {
 		return
 	}
 	// Mark viewer active so hot-reloaded monitors immediately switch to fast
 	// polling while the user is looking at the settings/dashboard.
 	item.monitor.ViewerHeartbeat()
 	go func() {
-		if err := m.startMonitor(itemCtx, item, waitPhase); err != nil && itemCtx.Err() == nil {
-			go m.retryMonitor(itemCtx, item)
+		if err := m.startMonitor(monCtx, item, waitPhase); err != nil && monCtx.Err() == nil {
+			go m.retryMonitor(monCtx, item)
 		}
 	}()
 }
@@ -268,39 +302,37 @@ func (m *MonitorManager) ReconcileDevice(cfg config.Config, device config.Device
 		m.mu.Unlock()
 		return nil
 	}
-	var prevSnapshot *model.DashboardSnapshot
+	var prevMonitor *Monitor
 	prevStarted := false
 	if device.CollectEnabled() && existing != nil && existing.monitor != nil && existing.device.RouterOS.BaseURL == device.RouterOS.BaseURL {
-		snap := existing.monitor.Snapshot()
-		if !snap.Overview.UpdatedAt.IsZero() {
-			prevSnapshot = &snap
+		if !existing.monitor.Snapshot().Overview.UpdatedAt.IsZero() {
+			prevMonitor = existing.monitor
 			prevStarted = existing.started
 		}
 	}
 	m.mu.Unlock()
 
-	nextItem, err := m.buildManagedItem(cfg, device, prevSnapshot)
+	nextItem, err := m.buildManagedItem(cfg, device, prevMonitor, true)
 	if err != nil {
 		return err
 	}
-	if nextItem.monitor != nil && prevSnapshot != nil {
+	if nextItem.monitor != nil && prevMonitor != nil {
 		nextItem.started = prevStarted
 	}
 
-	var oldCancel context.CancelFunc
+	var oldMonitorCancel, oldMosDNSCancel context.CancelFunc
 	m.mu.Lock()
 	if cur := m.items[device.ID]; cur != nil {
-		oldCancel = cur.cancel
+		oldMonitorCancel = cur.monitorCancel
+		oldMosDNSCancel = cur.mosdnsCancel
 	} else {
 		m.order = append(m.order, device.ID)
 	}
 	m.items[device.ID] = nextItem
 	m.mu.Unlock()
 
-	if oldCancel != nil {
-		oldCancel()
-	}
-	m.launchItemAsync(nextItem, false)
+	cancelFuncs(oldMonitorCancel, oldMosDNSCancel)
+	m.launchItemAsync(nextItem, false, true)
 	return nil
 }
 
@@ -310,10 +342,11 @@ func (m *MonitorManager) RemoveDevice(deviceID string) {
 		return
 	}
 	m.invalidateOnDemand(deviceID)
-	var oldCancel context.CancelFunc
+	var oldMonitorCancel, oldMosDNSCancel context.CancelFunc
 	m.mu.Lock()
 	if item := m.items[deviceID]; item != nil {
-		oldCancel = item.cancel
+		oldMonitorCancel = item.monitorCancel
+		oldMosDNSCancel = item.mosdnsCancel
 		delete(m.items, deviceID)
 	}
 	for i, id := range m.order {
@@ -323,13 +356,12 @@ func (m *MonitorManager) RemoveDevice(deviceID string) {
 		}
 	}
 	m.mu.Unlock()
-	if oldCancel != nil {
-		oldCancel()
-	}
+	cancelFuncs(oldMonitorCancel, oldMosDNSCancel)
 }
 
 // ReloadCollection hot-reloads global polling intervals and retention settings
-// across all collecting devices while preserving their warm in-memory snapshots.
+// across all collecting devices while preserving their warm in-memory state
+// and keeping running MosDNS synchronizers undisturbed when retention is unchanged.
 func (m *MonitorManager) ReloadCollection(cfg config.Config) error {
 	if m == nil {
 		return nil
@@ -340,39 +372,85 @@ func (m *MonitorManager) ReloadCollection(cfg config.Config) error {
 		}
 		m.mu.RLock()
 		existing := m.items[device.ID]
-		var prevSnapshot *model.DashboardSnapshot
+		var prevMonitor *Monitor
 		prevStarted := false
-		if existing != nil && existing.monitor != nil {
-			snap := existing.monitor.Snapshot()
-			if !snap.Overview.UpdatedAt.IsZero() {
-				prevSnapshot = &snap
+		reuseMosDNS := false
+		if existing != nil {
+			if existing.monitor != nil && !existing.monitor.Snapshot().Overview.UpdatedAt.IsZero() {
+				prevMonitor = existing.monitor
 				prevStarted = existing.started
 			}
+			reuseMosDNS = existing.mosdns != nil &&
+				device.MosDNS.Configured() &&
+				existing.mosdnsRetentionHours == cfg.SampleRetentionHours &&
+				reflect.DeepEqual(existing.device.MosDNS, device.MosDNS)
 		}
 		m.mu.RUnlock()
 
-		nextItem, err := m.buildManagedItem(cfg, device, prevSnapshot)
+		nextItem, err := m.buildManagedItem(cfg, device, prevMonitor, !reuseMosDNS)
 		if err != nil {
 			return err
 		}
-		if prevSnapshot != nil {
+		if prevMonitor != nil && nextItem.monitor != nil {
 			nextItem.started = prevStarted
 		}
 
-		var oldCancel context.CancelFunc
+		var oldMonitorCancel, oldMosDNSCancel context.CancelFunc
+		startMosDNS := !reuseMosDNS
+		needRebuildMosDNS := false
+
 		m.mu.Lock()
-		if cur := m.items[device.ID]; cur != nil {
-			oldCancel = cur.cancel
+		cur := m.items[device.ID]
+		if cur != nil {
+			oldMonitorCancel = cur.monitorCancel
+			if reuseMosDNS {
+				if cur == existing {
+					nextItem.mosdns = cur.mosdns
+					nextItem.mosdnsInitErr = cur.mosdnsInitErr
+					nextItem.mosdnsRetentionHours = cur.mosdnsRetentionHours
+					nextItem.mosdnsCancel = cur.mosdnsCancel
+					cur.mosdnsCancel = nil
+					if m.runCtx != nil && nextItem.mosdnsCancel == nil {
+						startMosDNS = true
+					}
+				} else {
+					needRebuildMosDNS = true
+				}
+			} else {
+				oldMosDNSCancel = cur.mosdnsCancel
+			}
+		} else if reuseMosDNS {
+			needRebuildMosDNS = true
 		} else {
 			m.order = append(m.order, device.ID)
 		}
-		m.items[device.ID] = nextItem
+		if !needRebuildMosDNS {
+			m.items[device.ID] = nextItem
+		}
 		m.mu.Unlock()
 
-		if oldCancel != nil {
-			oldCancel()
+		if needRebuildMosDNS {
+			nextItem, err = m.buildManagedItem(cfg, device, prevMonitor, true)
+			if err != nil {
+				return err
+			}
+			if prevMonitor != nil && nextItem.monitor != nil {
+				nextItem.started = prevStarted
+			}
+			startMosDNS = true
+			m.mu.Lock()
+			if cur := m.items[device.ID]; cur != nil {
+				oldMonitorCancel = cur.monitorCancel
+				oldMosDNSCancel = cur.mosdnsCancel
+			} else {
+				m.order = append(m.order, device.ID)
+			}
+			m.items[device.ID] = nextItem
+			m.mu.Unlock()
 		}
-		m.launchItemAsync(nextItem, false)
+
+		cancelFuncs(oldMonitorCancel, oldMosDNSCancel)
+		m.launchItemAsync(nextItem, false, startMosDNS)
 	}
 	return nil
 }
@@ -380,6 +458,13 @@ func (m *MonitorManager) ReloadCollection(cfg config.Config) error {
 func (m *MonitorManager) invalidateOnDemand(deviceID string) {
 	m.onDemandMu.Lock()
 	delete(m.onDemandCache, deviceID)
+	if m.onDemandInflight != nil {
+		delete(m.onDemandInflight, deviceID)
+	}
+	if m.onDemandGen == nil {
+		m.onDemandGen = make(map[string]uint64)
+	}
+	m.onDemandGen[deviceID]++
 	m.onDemandMu.Unlock()
 }
 
@@ -809,20 +894,50 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 
 func (m *MonitorManager) loadOnDemand(device config.DeviceConfig) onDemandSnapshot {
 	m.onDemandMu.Lock()
-	defer m.onDemandMu.Unlock()
 	if m.onDemandCache == nil {
 		m.onDemandCache = make(map[string]onDemandSnapshot)
 	}
+	if m.onDemandInflight == nil {
+		m.onDemandInflight = make(map[string]*onDemandCall)
+	}
+	if m.onDemandGen == nil {
+		m.onDemandGen = make(map[string]uint64)
+	}
 	if cached, ok := m.onDemandCache[device.ID]; ok && time.Since(cached.fetchedAt) < onDemandDiscoveryTTL {
+		m.onDemandMu.Unlock()
 		return cached
 	}
+	if inflight, ok := m.onDemandInflight[device.ID]; ok {
+		m.onDemandMu.Unlock()
+		<-inflight.done
+		return inflight.result
+	}
+	call := &onDemandCall{done: make(chan struct{})}
+	m.onDemandInflight[device.ID] = call
+	gen := m.onDemandGen[device.ID]
+	m.onDemandMu.Unlock()
+
 	client := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
-	terminals, scope := DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
+	defer client.CloseIdleConnections()
+	terminals, scope, err := DiscoverTerminalsAndScope(context.Background(), device.RouterOS, client)
 	entry := onDemandSnapshot{
 		terminals: terminals,
 		scope:     scope,
-		fetchedAt: time.Now(),
 	}
-	m.onDemandCache[device.ID] = entry
+	if err == nil {
+		entry.fetchedAt = time.Now()
+	}
+	call.result = entry
+	call.err = err
+
+	m.onDemandMu.Lock()
+	if m.onDemandInflight[device.ID] == call {
+		delete(m.onDemandInflight, device.ID)
+	}
+	if err == nil && m.onDemandGen[device.ID] == gen {
+		m.onDemandCache[device.ID] = entry
+	}
+	m.onDemandMu.Unlock()
+	close(call.done)
 	return entry
 }

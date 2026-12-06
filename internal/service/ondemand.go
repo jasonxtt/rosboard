@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"rosboard/internal/accesscontrol"
@@ -23,6 +25,12 @@ type onDemandSnapshot struct {
 	terminals []accesscontrol.Terminal
 	scope     accesscontrol.Scope
 	fetchedAt time.Time
+}
+
+type onDemandCall struct {
+	done   chan struct{}
+	result onDemandSnapshot
+	err    error
 }
 
 // ScopeFromTerminalScope converts a projected model.TerminalScope into the
@@ -65,27 +73,56 @@ func ScopeFromTerminalScope(projected model.TerminalScope) accesscontrol.Scope {
 // DiscoverTerminalsAndScope performs a lightweight, on-demand RouterOS read of
 // topology, DHCP leases, ARP entries, and IPv6 neighbors for management-only
 // devices that do not run a background Monitor.
-func DiscoverTerminalsAndScope(ctx context.Context, cfg config.RouterOSConfig, client *routeros.Client) ([]accesscontrol.Terminal, accesscontrol.Scope) {
+func DiscoverTerminalsAndScope(ctx context.Context, cfg config.RouterOSConfig, client *routeros.Client) ([]accesscontrol.Terminal, accesscontrol.Scope, error) {
 	if client == nil {
-		return []accesscontrol.Terminal{}, accesscontrol.Scope{}
+		return []accesscontrol.Terminal{}, accesscontrol.Scope{}, errors.New("routeros client is nil")
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, onDemandDiscoveryTimeout)
 	defer cancel()
 
-	interfaces, err := client.Interfaces(queryCtx)
-	if err != nil {
-		return []accesscontrol.Terminal{}, accesscontrol.Scope{}
-	}
-	ipv4Addresses, _ := client.IPAddresses(queryCtx)
-	ipv6Addresses, _ := client.IPv6Addresses(queryCtx)
-	interfaceLists, _ := client.InterfaceLists(queryCtx)
-	listMembers, _ := client.InterfaceListMembers(queryCtx)
-	dhcpServers, _ := client.DHCPServers(queryCtx)
-	dhcpClients, _ := client.DHCPClients(queryCtx)
-	nds, _ := client.IPv6NDs(queryCtx)
-	ndPrefixes, _ := client.IPv6NDPrefixes(queryCtx)
-	routes, err := client.RoutingRoutes(queryCtx)
-	if err != nil {
+	var (
+		interfaces     []routeros.Interface
+		ifaceErr       error
+		ipv4Addresses  []routeros.IPAddress
+		ipv6Addresses  []routeros.IPv6Address
+		interfaceLists []routeros.InterfaceList
+		listMembers    []routeros.InterfaceListMember
+		dhcpServers    []routeros.DHCPServer
+		dhcpClients    []routeros.DHCPClient
+		nds            []routeros.IPv6ND
+		ndPrefixes     []routeros.IPv6NDPrefix
+		routes         []routeros.RoutingRoute
+		leases         []routeros.DHCPLease
+		arpEntries     []routeros.ARPEntry
+		ipv6Neighbors  []routeros.IPv6Neighbor
+	)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		var err error
+		interfaces, err = client.Interfaces(queryCtx)
+		if err != nil {
+			ifaceErr = err
+			cancel()
+		}
+	})
+	wg.Go(func() { ipv4Addresses, _ = client.IPAddresses(queryCtx) })
+	wg.Go(func() { ipv6Addresses, _ = client.IPv6Addresses(queryCtx) })
+	wg.Go(func() { interfaceLists, _ = client.InterfaceLists(queryCtx) })
+	wg.Go(func() { listMembers, _ = client.InterfaceListMembers(queryCtx) })
+	wg.Go(func() { dhcpServers, _ = client.DHCPServers(queryCtx) })
+	wg.Go(func() { dhcpClients, _ = client.DHCPClients(queryCtx) })
+	wg.Go(func() { nds, _ = client.IPv6NDs(queryCtx) })
+	wg.Go(func() { ndPrefixes, _ = client.IPv6NDPrefixes(queryCtx) })
+	wg.Go(func() {
+		loadedRoutes, err := client.RoutingRoutes(queryCtx)
+		if err == nil {
+			routes = loadedRoutes
+			return
+		}
+		if queryCtx.Err() != nil {
+			return
+		}
 		if ipRoutes, fallbackErr := client.IPRoutes(queryCtx); fallbackErr == nil {
 			routes = make([]routeros.RoutingRoute, 0, len(ipRoutes))
 			for _, route := range ipRoutes {
@@ -97,6 +134,17 @@ func DiscoverTerminalsAndScope(ctx context.Context, cfg config.RouterOSConfig, c
 				})
 			}
 		}
+	})
+	wg.Go(func() { leases, _ = client.DHCPLeases(queryCtx) })
+	wg.Go(func() { arpEntries, _ = client.ARPEntries(queryCtx) })
+	wg.Go(func() { ipv6Neighbors, _ = client.IPv6Neighbors(queryCtx) })
+	wg.Wait()
+
+	if ifaceErr != nil {
+		return []accesscontrol.Terminal{}, accesscontrol.Scope{}, ifaceErr
+	}
+	if err := queryCtx.Err(); err != nil {
+		return []accesscontrol.Terminal{}, accesscontrol.Scope{}, err
 	}
 
 	routerAddresses := deriveRouterAddresses(ipv4Addresses, ipv6Addresses)
@@ -104,12 +152,8 @@ func DiscoverTerminalsAndScope(ctx context.Context, cfg config.RouterOSConfig, c
 	localCIDRs := scopeNetworks(scope)
 	accessScope := ScopeFromTerminalScope(scope.projection())
 
-	leases, _ := client.DHCPLeases(queryCtx)
-	arpEntries, _ := client.ARPEntries(queryCtx)
-	ipv6Neighbors, _ := client.IPv6Neighbors(queryCtx)
-
 	terminals := buildOnDemandTerminals(localCIDRs, routerAddresses, leases, arpEntries, ipv6Neighbors)
-	return terminals, accessScope
+	return terminals, accessScope, nil
 }
 
 func buildOnDemandTerminals(

@@ -383,14 +383,16 @@ export default function OverviewPage() {
   const terminals = useTerminalList(deviceId, refreshMs, reloadNonce)
   const interfaces = useInterfaceList(deviceId, refreshMs, reloadNonce)
   const [trafficWindow, setTrafficWindow] = useState<ChartWindow>(readWindow)
-  const traffic = useTrafficHistory(deviceId, trafficWindow, refreshMs, reloadNonce)
-  const { summary } = useSettingsSummary()
+  const useOverviewChartSamples = trafficWindow === '5m'
+  const traffic = useTrafficHistory(deviceId, trafficWindow, refreshMs, reloadNonce, !useOverviewChartSamples)
+  const { summary } = useSettingsSummary(Boolean(deviceId))
 
   const issueCount = alerts.length + warnings.length
   const deviceName = devices.find((device) => device.id === deviceId)?.name ?? ''
   const overview = realtime.data
   const firstLoad = realtime.loading && !overview
-  const pageError = realtime.error ?? terminals.error ?? interfaces.error ?? traffic.error
+  const pageError = realtime.error ?? terminals.error ?? interfaces.error ?? (useOverviewChartSamples ? null : traffic.error)
+  const chartSamples = useOverviewChartSamples ? (overview?.chartSamples ?? []) : (traffic.data?.samples ?? [])
 
   const topTerminals = useMemo(
     () =>
@@ -417,7 +419,7 @@ export default function OverviewPage() {
     realtime.reload()
     terminals.reload()
     interfaces.reload()
-    traffic.reload()
+    if (!useOverviewChartSamples) traffic.reload()
   }
 
   const changeWindow = (next: ChartWindow) => {
@@ -483,7 +485,7 @@ export default function OverviewPage() {
             <Hero overview={overview} issueCount={issueCount} deviceName={deviceName} trafficWindow={trafficWindow} onWindowChange={changeWindow} />
             <div className="ov-chart">
               <TrafficChart
-                samples={traffic.data?.samples ?? []}
+                samples={chartSamples}
                 window={trafficWindow}
                 height={180}
                 className="ov-chart-bleed"

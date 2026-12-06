@@ -199,6 +199,11 @@ export type DashboardResponse = {
   warnings: string[]
 }
 
+export type ShellSummary = {
+  alerts: AlertEvent[]
+  warnings: string[]
+}
+
 export type DeviceStatus = {
   id: string
   name: string
@@ -521,6 +526,14 @@ export function parseDashboard(value: unknown): DashboardResponse {
     policies: safeArray<unknown>(o.policies).map(parsePolicyStat),
     routes: safeArray<unknown>(o.routes).map(parseRouteStat),
     dhcp: parseDHCPStat(o.dhcp),
+    alerts: safeArray<unknown>(o.alerts).map(parseAlertEvent),
+    warnings: safeStringArray(o.warnings),
+  }
+}
+
+export function parseShellSummary(value: unknown): ShellSummary {
+  const o = safeObject(value)
+  return {
     alerts: safeArray<unknown>(o.alerts).map(parseAlertEvent),
     warnings: safeStringArray(o.warnings),
   }

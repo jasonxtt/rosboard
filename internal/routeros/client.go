@@ -129,13 +129,28 @@ func credentialValue(credentials []string, index int) string {
 	return credentials[index]
 }
 
+func newReadTransport() *http.Transport {
+	var transport *http.Transport
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && defaultTransport != nil {
+		transport = defaultTransport.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.Proxy = nil
+	transport.IdleConnTimeout = 20 * time.Second
+	transport.MaxIdleConns = 16
+	transport.MaxIdleConnsPerHost = 8
+	return transport
+}
+
 func NewClient(baseURL, username, password string) *Client {
 	return &Client{
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		username: username,
 		password: password,
 		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout:   15 * time.Second,
+			Transport: newReadTransport(),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
@@ -146,6 +161,14 @@ func NewClient(baseURL, username, password string) *Client {
 				return nil
 			},
 		},
+	}
+}
+
+// CloseIdleConnections releases idle pooled connections owned by this client
+// without affecting http.DefaultTransport or other clients.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
 }
 
@@ -367,8 +390,8 @@ func (c *Client) do(req *http.Request, out any) error {
 		return fmt.Errorf("request %s: %w", req.URL.Path, err)
 	}
 	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		_ = resp.Body.Close()
-		c.httpClient.CloseIdleConnections()
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

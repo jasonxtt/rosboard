@@ -93,6 +93,78 @@ func (m *Monitor) SeedSnapshot(snapshot model.DashboardSnapshot) {
 	m.mu.Unlock()
 }
 
+// SeedFrom copies warm in-memory state (snapshot, terminal details, scopes,
+// router addresses, and route matcher) from a previous monitor instance during
+// a hot-reload so dashboard and /api/terminals/{id} callers never flash empty
+// or transiently 404 while the first fresh poll is in flight.
+func (m *Monitor) SeedFrom(prev *Monitor) {
+	if m == nil || prev == nil || prev == m {
+		return
+	}
+	snapshot := prev.Snapshot()
+	if snapshot.Overview.UpdatedAt.IsZero() {
+		return
+	}
+	snapshot.TerminalScopeSummaries = maps.Clone(snapshot.TerminalScopeSummaries)
+
+	prev.mu.RLock()
+	details := cloneTerminalDetails(prev.terminalDetails)
+	tScope := cloneInternalTerminalScope(prev.terminalScope)
+	trScope := cloneInternalTrafficScope(prev.trafficScope)
+	routerAddrs := cloneRouterAddresses(prev.routerAddresses)
+	ratesAt := prev.terminalRatesAt
+	prev.mu.RUnlock()
+	routeLookup := prev.currentRouteMatcher()
+
+	m.mu.Lock()
+	m.snapshot = snapshot
+	m.terminalDetails = details
+	m.terminalScope = tScope
+	m.trafficScope = trScope
+	m.routerAddresses = routerAddrs
+	m.terminalRatesAt = ratesAt
+	m.mu.Unlock()
+
+	m.routeMu.Lock()
+	m.routeLookup = routeLookup
+	m.routeMu.Unlock()
+}
+
+func cloneInternalTerminalScope(scope terminalScope) terminalScope {
+	cloned := terminalScope{
+		Mode:             scope.Mode,
+		Legacy:           scope.Legacy,
+		OverridesApplied: scope.OverridesApplied,
+		Prefixes:         append([]TerminalPrefix(nil), scope.Prefixes...),
+		Warnings:         append([]string(nil), scope.Warnings...),
+	}
+	if len(scope.Interfaces) > 0 {
+		cloned.Interfaces = make(map[string]InterfaceEvidence, len(scope.Interfaces))
+		for name, ev := range scope.Interfaces {
+			ev.Reasons = append([]string(nil), ev.Reasons...)
+			cloned.Interfaces[name] = ev
+		}
+	}
+	return cloned
+}
+
+func cloneInternalTrafficScope(scope trafficScope) trafficScope {
+	cloned := trafficScope{
+		Mode:             scope.Mode,
+		Legacy:           scope.Legacy,
+		OverridesApplied: scope.OverridesApplied,
+		Warnings:         append([]string(nil), scope.Warnings...),
+	}
+	if len(scope.Interfaces) > 0 {
+		cloned.Interfaces = make([]TrafficInterface, len(scope.Interfaces))
+		for i, item := range scope.Interfaces {
+			item.Reasons = append([]string(nil), item.Reasons...)
+			cloned.Interfaces[i] = item
+		}
+	}
+	return cloned
+}
+
 func (m *Monitor) ViewerHeartbeat() time.Time {
 	activeUntil, becameActive := m.markViewerActive(time.Now())
 	if becameActive {
