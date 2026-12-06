@@ -108,7 +108,7 @@ export default function SettingsPage() {
 
           {settings && section === 'collection' ? (
             <Card title="采集设置" sub="保存后立即生效，无需重启面板">
-              <CollectionForm settings={settings.collection} restartGate={restartGate} />
+              <CollectionForm settings={settings.collection} restartGate={restartGate} onChanged={() => void reload()} />
             </Card>
           ) : null}
 

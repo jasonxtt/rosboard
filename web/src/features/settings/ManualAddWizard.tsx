@@ -186,7 +186,7 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy 
     const scopes = scopeConfigsFromOverrides(scopeDraft)
     const payload = {
       name: form.name.trim(),
-      enabled: device ? true : true,
+      enabled: true,
       monitoringEnabled,
       scheme: form.scheme,
       host: form.host.trim(),

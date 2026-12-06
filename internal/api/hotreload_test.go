@@ -125,12 +125,134 @@ func TestSettingsAndDeviceMutationsHotReloadWithoutRestart(t *testing.T) {
 	server.ServeHTTP(rec, req)
 	assertNoRestart(t, rec, http.StatusOK)
 
-	// 4. Direct delete device -> hot-removed without restart
+	// 4. Direct delete rejects with 409 while write gate is held.
+	releaseGate, ok := policyManager.WriteGate().TryAcquire("dev-1")
+	if !ok {
+		t.Fatal("failed to acquire write gate")
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodDelete, "/api/devices/dev-1/data", bytes.NewReader([]byte(`{"confirmation":"边缘路由2"}`)))
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		releaseGate()
+		t.Fatalf("expected 409 when write gate busy, got %d: %s", rec.Code, rec.Body.String())
+	}
+	releaseGate()
+
+	// 5. Direct delete device -> hot-removed without restart
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodDelete, "/api/devices/dev-1/data", bytes.NewReader([]byte(`{"confirmation":"边缘路由2"}`)))
 	server.ServeHTTP(rec, req)
 	assertNoRestart(t, rec, http.StatusOK)
 	if _, err := manager.Monitor("dev-1"); err != service.ErrDeviceNotFound {
 		t.Fatalf("expected ErrDeviceNotFound after hot delete, got %v", err)
+	}
+}
+
+func TestClearAccountPreservesMonitoringFlagAndQuickReplaceReenablesDevice(t *testing.T) {
+	ros := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/system/identity":
+			_, _ = w.Write([]byte(`{"name":"MainROS"}`))
+		case "/rest/system/resource":
+			_, _ = w.Write([]byte(`{"version":"7.18","board-name":"RB5009","platform":"MikroTik"}`))
+		case "/rest/interface":
+			_, _ = w.Write([]byte(`[{"name":"ether1","type":"ether","running":"true","disabled":"false"},{"name":"bridge","type":"bridge","running":"true","disabled":"false"}]`))
+		case "/rest/ip/address":
+			_, _ = w.Write([]byte(`[{"address":"192.168.88.1/24","network":"192.168.88.0","interface":"bridge","actual-interface":"bridge","disabled":"false"}]`))
+		case "/rest/ip/route":
+			_, _ = w.Write([]byte(`[{"dst-address":"0.0.0.0/0","gateway":"ether1","active":"true","disabled":"false"}]`))
+		case "/rest/routing/route":
+			_, _ = w.Write([]byte(`[{"afi":"ip4","dst-address":"0.0.0.0/0","gateway":"ether1","immediate-gw":"ether1","active":"true","disabled":"false"}]`))
+		case "/rest/interface/list":
+			_, _ = w.Write([]byte(`[{"name":"WAN"},{"name":"LAN"}]`))
+		case "/rest/interface/list/member":
+			_, _ = w.Write([]byte(`[{"list":"WAN","interface":"ether1","disabled":"false"},{"list":"LAN","interface":"bridge","disabled":"false"}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer ros.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfg := config.Config{
+		Path:                        cfgPath,
+		DataDir:                     dir,
+		PollIntervalSeconds:         10,
+		RealtimePollIntervalSeconds: 1,
+		TerminalPollIntervalSeconds: 5,
+		SampleRetentionHours:        48,
+		Devices: []config.DeviceConfig{
+			{
+				ID:                "dev-acct",
+				Name:              "主路由",
+				Enabled:           true,
+				MonitoringEnabled: config.BoolPtr(true),
+				SortOrder:         1,
+				RouterOS: config.RouterOSConfig{
+					BaseURL:  ros.URL,
+					Username: "olduser",
+					Password: "oldpassword",
+				},
+			},
+		},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	storage, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer storage.Close()
+
+	manager, err := service.NewMonitorManager(cfg, storage, nil)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	server := NewServerWithPolicyManager(cfg, manager, storage, nil, nil, policyv2.NewManager(nil))
+	server.auth = nil
+	server.SetRuntimeSync(&RuntimeSync{
+		SyncDevice: func(nextCfg config.Config, device config.DeviceConfig) error {
+			return manager.ReconcileDevice(nextCfg, device)
+		},
+	})
+
+	// 1. Clear account disables device but preserves persisted MonitoringEnabled=true preference.
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/devices/dev-acct/account", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE account = %d: %s", rec.Code, rec.Body.String())
+	}
+	cleared, ok := server.configSnapshot().Device("dev-acct")
+	if !ok || cleared.Enabled {
+		t.Fatalf("expected device disabled after clearing account: %+v", cleared)
+	}
+	if cleared.MonitoringEnabled == nil || !*cleared.MonitoringEnabled {
+		t.Fatalf("expected persisted MonitoringEnabled=true to be preserved, got %v", cleared.MonitoringEnabled)
+	}
+
+	// 2. Quick account replacement re-enables device AND restores monitoring.
+	createRec := httptest.NewRecorder()
+	server.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions", bytes.NewReader([]byte(`{"deviceId":"dev-acct"}`))))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create provisioning session = %d: %s", createRec.Code, createRec.Body.String())
+	}
+	var sessionResp struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &sessionResp); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	completeRec := httptest.NewRecorder()
+	server.ServeHTTP(completeRec, httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions/"+sessionResp.SessionID+"/complete", bytes.NewReader([]byte(`{"trafficScope":{"mode":"auto"},"terminalScope":{"mode":"auto"}}`))))
+	if completeRec.Code != http.StatusCreated {
+		t.Fatalf("complete replacement = %d: %s", completeRec.Code, completeRec.Body.String())
+	}
+	restored, ok := server.configSnapshot().Device("dev-acct")
+	if !ok || !restored.Enabled || !restored.MonitoringFlag() {
+		t.Fatalf("expected device re-enabled with monitoring preserved after quick account replace, got enabled=%v monitoring=%v", restored.Enabled, restored.MonitoringFlag())
 	}
 }

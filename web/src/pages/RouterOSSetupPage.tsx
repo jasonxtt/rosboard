@@ -166,7 +166,11 @@ export default function RouterOSSetupPage({ onComplete }: { onComplete: () => vo
     setBusy('complete')
     setError(null)
     try {
-      await completeOnboardingSession(session.sessionId, preview.verificationToken)
+      const result = await completeOnboardingSession(session.sessionId, preview.verificationToken)
+      if (!result.restarting) {
+        onComplete()
+        return
+      }
       setStage('finishing')
       const recovered = await finishAfterRestart()
       if (recovered) {

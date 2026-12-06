@@ -115,22 +115,38 @@ func (m *Manager) WriteGate() *routeros.DeviceWriteGate {
 	return m.gate
 }
 
+func (m *Manager) deleteDevicePlansLocked(deviceID string) {
+	for planID, cached := range m.plans {
+		if cached.Plan.DeviceID == deviceID {
+			delete(m.plans, planID)
+		}
+	}
+}
+
 func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	deviceID = strings.TrimSpace(deviceID)
 	if m == nil || deviceID == "" || applier == nil || applier.Reader == nil || applier.Mutation == nil || applier.Repo == nil {
 		return errors.New("policy v2 applier registration is incomplete")
 	}
 	m.mu.Lock()
+	_, existed := m.appliers[deviceID]
 	m.appliers[deviceID] = applier
-	delete(m.plans, deviceID)
+	m.deleteDevicePlansLocked(deviceID)
 	delete(m.followUpTargets, deviceID)
 	m.mu.Unlock()
-	if state, err := applier.Repo.GetDeviceState(context.Background()); err == nil && state.Job.ID != "" && !state.Job.Terminal() {
-		state.Job.State = "failed"
-		state.Job.Phase = "failed"
-		state.Job.Error = "rosboard 在应用完成前重启，请重新生成计划并重试"
-		state.Job.FinishedAt = time.Now().UTC()
-		_ = applier.Repo.SaveApplyJob(context.Background(), state.Job)
+	// Only recover interrupted jobs from a prior process crash on initial
+	// registration and when no in-process apply currently holds the write gate.
+	if !existed {
+		if release, acquired := m.gate.TryAcquire(deviceID); acquired {
+			if state, err := applier.Repo.GetDeviceState(context.Background()); err == nil && state.Job.ID != "" && !state.Job.Terminal() {
+				state.Job.State = "failed"
+				state.Job.Phase = "failed"
+				state.Job.Error = "rosboard 在应用完成前重启，请重新生成计划并重试"
+				state.Job.FinishedAt = time.Now().UTC()
+				_ = applier.Repo.SaveApplyJob(context.Background(), state.Job)
+			}
+			release()
+		}
 	}
 	return nil
 }
@@ -145,7 +161,7 @@ func (m *Manager) UnregisterApplier(deviceID string) {
 	}
 	m.mu.Lock()
 	delete(m.appliers, deviceID)
-	delete(m.plans, deviceID)
+	m.deleteDevicePlansLocked(deviceID)
 	delete(m.followUpTargets, deviceID)
 	m.mu.Unlock()
 }

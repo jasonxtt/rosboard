@@ -93,6 +93,8 @@ func (s *Server) applyDeviceRuntime(deviceID string) bool {
 		if device, ok := cfg.Device(deviceID); ok {
 			if err := s.runtimeSync.SyncDevice(cfg, device); err == nil {
 				return false
+			} else {
+				log.Printf("runtime hot-reload failed for device %s: %v", deviceID, err)
 			}
 		} else if s.runtimeSync.RemoveDevice != nil {
 			s.runtimeSync.RemoveDevice(deviceID)
@@ -122,6 +124,8 @@ func (s *Server) applyCollectionRuntime() bool {
 	if s.runtimeSync != nil && s.runtimeSync.SyncCollection != nil {
 		if err := s.runtimeSync.SyncCollection(s.configSnapshot()); err == nil {
 			return false
+		} else {
+			log.Printf("runtime hot-reload failed for collection settings: %v", err)
 		}
 	}
 	if s.restart != nil {
@@ -135,6 +139,8 @@ func (s *Server) applyRecognitionRuntime(deviceIDs []string) bool {
 	if s.runtimeSync != nil && s.runtimeSync.SyncRecognition != nil {
 		if err := s.runtimeSync.SyncRecognition(s.configSnapshot(), deviceIDs); err == nil {
 			return false
+		} else {
+			log.Printf("runtime hot-reload failed for recognition settings (%v): %v", deviceIDs, err)
 		}
 	}
 	if s.restart != nil {
@@ -973,6 +979,8 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 		writeJSON(writer, http.StatusOK, map[string]any{"username": account.Username, "group": account.Group, "policies": account.Policies, "permission": permission, "writeAccess": account.Writable})
 		return
 	case request.Method == http.MethodDelete && action == "account":
+		s.deviceSaveMu.Lock()
+		defer s.deviceSaveMu.Unlock()
 		found := false
 		if err := s.saveSettings(func(next *config.Config) {
 			for index := range next.Devices {
@@ -980,7 +988,6 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 					continue
 				}
 				next.Devices[index].Enabled = false
-				next.Devices[index].MonitoringEnabled = config.BoolPtr(false)
 				next.Devices[index].RouterOS.Username = ""
 				next.Devices[index].RouterOS.Password = ""
 				next.Devices[index].ManagedAccount = nil
@@ -1106,10 +1113,11 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 		}
 	case request.Method == http.MethodDelete && action == "data":
 		var payload deviceSettingsRequest
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-			writeError(writer, http.StatusBadRequest, "invalid json body")
+		if err := decodeJSONBody(writer, request, &payload); err != nil {
 			return
 		}
+		s.deviceSaveMu.Lock()
+		defer s.deviceSaveMu.Unlock()
 		cfg := s.configSnapshot()
 		device, found := cfg.Device(deviceID)
 		if !found {
@@ -1127,13 +1135,29 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusServiceUnavailable, "device data store is unavailable")
 			return
 		}
+		if s.policy != nil {
+			if gate := s.policy.WriteGate(); gate != nil {
+				release, ok := gate.TryAcquire(deviceID)
+				if !ok {
+					writeAPIError(writer, http.StatusConflict, "device_busy", "该设备有正在执行的策略或容器任务，请等待完成后再删除")
+					return
+				}
+				defer release()
+			}
+		}
+		hotRemoved := false
 		if s.runtimeSync != nil && s.runtimeSync.RemoveDevice != nil {
 			s.runtimeSync.RemoveDevice(deviceID)
+			hotRemoved = true
 		}
 		if err := s.store.PurgeDevice(request.Context(), deviceID); err != nil {
+			if hotRemoved {
+				s.applyDeviceRuntime(deviceID)
+			}
 			writeError(writer, http.StatusInternalServerError, "failed to purge device data")
 			return
 		}
+		s.containers.PurgeDevice(device)
 		if err := s.saveSettings(func(next *config.Config) {
 			filtered := next.Devices[:0]
 			for _, candidate := range next.Devices {
@@ -1149,7 +1173,10 @@ func (s *Server) serveDeviceAPI(writer http.ResponseWriter, request *http.Reques
 			writeError(writer, http.StatusInternalServerError, "device data was purged but settings cleanup failed")
 			return
 		}
-		restarting := s.applyRemoveDeviceRuntime(deviceID)
+		restarting := false
+		if !hotRemoved {
+			restarting = s.applyRemoveDeviceRuntime(deviceID)
+		}
 		response := map[string]any{"ok": true, "restarting": restarting}
 		if cleanup != nil {
 			response["cleanup"] = cleanup
@@ -1249,8 +1276,7 @@ func (s *Server) serveCollectionSettings(writer http.ResponseWriter, request *ht
 	}
 
 	var payload collectionSettingsRequest
-	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid json body")
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
 		return
 	}
 	if payload.PollIntervalSeconds <= 0 || payload.RealtimePollIntervalSeconds <= 0 || payload.TerminalPollIntervalSeconds <= 0 || payload.SampleRetentionHours <= 0 {
@@ -1284,8 +1310,7 @@ func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *h
 	}
 
 	var payload recognitionSettingsRequest
-	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid json body")
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
 		return
 	}
 	type deviceRecognition struct {
@@ -1433,6 +1458,13 @@ func (s *Server) saveSettings(update func(*config.Config)) error {
 	next.RouterOS.TerminalScope = cloneTerminalScope(s.cfg.RouterOS.TerminalScope)
 	next.Devices = append([]config.DeviceConfig(nil), s.cfg.Devices...)
 	for index := range next.Devices {
+		if s.cfg.Devices[index].MonitoringEnabled != nil {
+			next.Devices[index].MonitoringEnabled = config.BoolPtr(*s.cfg.Devices[index].MonitoringEnabled)
+		}
+		if s.cfg.Devices[index].ManagedAccount != nil {
+			managed := *s.cfg.Devices[index].ManagedAccount
+			next.Devices[index].ManagedAccount = &managed
+		}
 		if s.cfg.Devices[index].ContainerTransfer != nil {
 			transfer := *s.cfg.Devices[index].ContainerTransfer
 			next.Devices[index].ContainerTransfer = &transfer
@@ -1641,6 +1673,7 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 		var payload struct {
 			CustomName *string `json:"customName"`
 		}
+		request.Body = http.MaxBytesReader(writer, request.Body, 64<<10)
 		decoder := json.NewDecoder(request.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&payload); err != nil {

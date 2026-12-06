@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button, Field, Input, Modal } from '../../ui'
 import { errorMessage } from '../../lib/api'
+import { useShell } from '../../shell/useShell'
 import { fetchCleanupScript, purgeDeviceData, restoreDevice, type RouterOSCleanup, type SettingsDevice } from './api'
 import type { RestartingActionState } from './hooks'
 import { CleanupCard } from './CleanupCard'
@@ -16,6 +17,7 @@ type ArchivedSectionProps = {
  * and purge history data (typed device-name confirmation).
  */
 export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSectionProps) {
+  const { requestReload } = useShell()
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState('')
   const [cleanup, setCleanup] = useState<RouterOSCleanup | null>(null)
@@ -23,14 +25,20 @@ export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSec
   const [purgeTarget, setPurgeTarget] = useState<SettingsDevice | null>(null)
   const [purgeInput, setPurgeInput] = useState('')
   const [purging, setPurging] = useState(false)
+  const [purgeError, setPurgeError] = useState<string | null>(null)
 
   if (!devices.length) return null
+
+  const notifyChanged = () => {
+    onChanged()
+    requestReload()
+  }
 
   const restore = async (device: SettingsDevice) => {
     setError(null)
     setBusyId(device.id)
     try {
-      await restartGate.run(() => restoreDevice(device.id), onChanged)
+      await restartGate.run(() => restoreDevice(device.id), notifyChanged)
       setBusyId('')
     } catch (restoreError) {
       setError(errorMessage(restoreError, '恢复设备失败'))
@@ -55,14 +63,14 @@ export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSec
   const purge = async () => {
     if (!purgeTarget || purgeInput.trim() !== purgeTarget.name) return
     setPurging(true)
-    setError(null)
+    setPurgeError(null)
     try {
-      await restartGate.run(() => purgeDeviceData(purgeTarget.id, purgeInput.trim()), onChanged)
+      await restartGate.run(() => purgeDeviceData(purgeTarget.id, purgeInput.trim()), notifyChanged)
       setPurgeTarget(null)
       setPurgeInput('')
       setPurging(false)
-    } catch (purgeError) {
-      setError(errorMessage(purgeError, '清除设备数据失败'))
+    } catch (err) {
+      setPurgeError(errorMessage(err, '清除设备数据失败'))
       setPurging(false)
     }
   }
@@ -100,6 +108,7 @@ export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSec
                 onClick={() => {
                   setPurgeTarget(device)
                   setPurgeInput('')
+                  setPurgeError(null)
                   setError(null)
                 }}
               >
@@ -123,6 +132,11 @@ export function ArchivedSection({ devices, restartGate, onChanged }: ArchivedSec
             <Field label={`输入设备名称「${purgeTarget.name}」以确认`}>
               <Input value={purgeInput} onChange={setPurgeInput} placeholder={purgeTarget.name} autoFocus />
             </Field>
+            {purgeError ? (
+              <p className="form-error" role="alert">
+                {purgeError}
+              </p>
+            ) : null}
             <div className="verify-actions">
               <Button disabled={purging} onClick={() => setPurgeTarget(null)}>
                 取消

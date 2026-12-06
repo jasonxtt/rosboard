@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"rosboard/internal/config"
+	"rosboard/internal/model"
 	"rosboard/internal/store"
 )
 
@@ -103,7 +105,7 @@ func TestMonitorManagerHotReloadLifecycle(t *testing.T) {
 		t.Fatal("ReloadCollection lost warm snapshot")
 	}
 
-	// 4. Switch to management-only stops Monitor immediately and moves to ManagedOnlyDevices.
+	// 4. Switch to management-only stops Monitor immediately, clears Healthy, and moves to ManagedOnlyDevices.
 	dev.MonitoringEnabled = config.BoolPtr(false)
 	cfg.Devices[0] = dev
 	if err := manager.ReconcileDevice(cfg, dev); err != nil {
@@ -112,9 +114,56 @@ func TestMonitorManagerHotReloadLifecycle(t *testing.T) {
 	if _, err := manager.Monitor("dev-hot"); err != ErrDeviceUnavailable {
 		t.Fatalf("expected ErrDeviceUnavailable after switching to management-only, got %v", err)
 	}
+	statuses := manager.Statuses(false, cfg.Devices)
+	if len(statuses) != 1 || statuses[0].Healthy {
+		t.Fatalf("expected Healthy=false after switching to management-only, got %+v", statuses)
+	}
 	fleet := manager.FleetOverview(time.Now(), cfg.Devices)
 	if len(fleet.Devices) != 0 || len(fleet.ManagedOnlyDevices) != 1 || fleet.ManagedOnlyDevices[0].ID != "dev-hot" {
 		t.Fatalf("unexpected fleet after switching to management-only: %+v", fleet)
+	}
+
+	// 4b. Concurrent rename ReconcileDevice + status/access reads must be race-free.
+	var raceWG sync.WaitGroup
+	raceWG.Add(2)
+	go func() {
+		defer raceWG.Done()
+		for i := 0; i < 40; i++ {
+			renamed := dev
+			if i%2 == 0 {
+				renamed.Name = "名称A"
+			} else {
+				renamed.Name = "名称B"
+			}
+			_ = manager.ReconcileDevice(cfg, renamed)
+		}
+	}()
+	go func() {
+		defer raceWG.Done()
+		for i := 0; i < 40; i++ {
+			_ = manager.RecognitionStatus("dev-hot")
+			_ = manager.MosDNSStatus("dev-hot")
+		}
+	}()
+	raceWG.Wait()
+
+	// 4c. Switching back to collecting on a now-offline router must clear Healthy when startMonitor fails.
+	ros.Close()
+	dev.MonitoringEnabled = config.BoolPtr(true)
+	cfg.Devices[0] = dev
+	if err := manager.ReconcileDevice(cfg, dev); err != nil {
+		t.Fatalf("ReconcileDevice(offline collecting): %v", err)
+	}
+	failDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(failDeadline) {
+		st := manager.Statuses(false, cfg.Devices)
+		if len(st) == 1 && st[0].Error != "" {
+			if st[0].Healthy {
+				t.Fatalf("expected Healthy=false when hot-reloaded monitor fails to start, got %+v", st[0])
+			}
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	// 5. RemoveDevice cleans up item completely.
@@ -122,4 +171,70 @@ func TestMonitorManagerHotReloadLifecycle(t *testing.T) {
 	if _, err := manager.Monitor("dev-hot"); err != ErrDeviceNotFound {
 		t.Fatalf("expected ErrDeviceNotFound after RemoveDevice, got %v", err)
 	}
+}
+
+func TestMonitorTerminalDetailAndMetadataUpdateAreRaceFree(t *testing.T) {
+	storage, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer storage.Close()
+
+	deviceStore := storage.ForDevice("dev-race")
+	now := time.Now().UTC()
+	if err := deviceStore.UpsertTerminal(context.Background(), "mac:aa", "AA:BB:CC:DD:EE:FF", "Phone", now); err != nil {
+		t.Fatalf("UpsertTerminal: %v", err)
+	}
+
+	mon := NewMonitor(config.Config{PollIntervalSeconds: 10, RealtimePollIntervalSeconds: 1, TerminalPollIntervalSeconds: 5}, nil, deviceStore, nil)
+	mon.mu.Lock()
+	mon.snapshot.Terminals = []model.Terminal{{ID: "mac:aa", AutoName: "Phone", DisplayName: "Phone", IPv4: []string{"192.168.1.10"}}}
+	mon.terminalDetails = map[string]model.TerminalDetail{
+		"mac:aa": {
+			Terminal: mon.snapshot.Terminals[0],
+			FamilySummaries: map[string]model.Terminal{
+				"ipv4": mon.snapshot.Terminals[0],
+			},
+			FamilyFlows: map[string][]model.TerminalFlowCategory{
+				"ipv4": {{Name: "web", CurrentDownloadBps: 100}},
+			},
+		},
+	}
+	mon.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 60; i++ {
+			detail, ok := mon.TerminalDetail("mac:aa")
+			if !ok {
+				continue
+			}
+			for _, summary := range detail.FamilySummaries {
+				_ = summary.DisplayName
+			}
+			for _, flows := range detail.FamilyFlows {
+				_ = len(flows)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 60; i++ {
+			name := "自定义A"
+			if i%2 == 1 {
+				name = "自定义B"
+			}
+			detail, err := mon.UpdateTerminalMetadata(context.Background(), "mac:aa", name)
+			if err != nil {
+				t.Errorf("UpdateTerminalMetadata: %v", err)
+				return
+			}
+			for _, summary := range detail.FamilySummaries {
+				_ = summary.DisplayName
+			}
+		}
+	}()
+	wg.Wait()
 }

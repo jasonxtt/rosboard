@@ -270,7 +270,7 @@ func (m *MonitorManager) ReconcileDevice(cfg config.Config, device config.Device
 	}
 	var prevSnapshot *model.DashboardSnapshot
 	prevStarted := false
-	if existing != nil && existing.monitor != nil && existing.device.RouterOS.BaseURL == device.RouterOS.BaseURL {
+	if device.CollectEnabled() && existing != nil && existing.monitor != nil && existing.device.RouterOS.BaseURL == device.RouterOS.BaseURL {
 		snap := existing.monitor.Snapshot()
 		if !snap.Overview.UpdatedAt.IsZero() {
 			prevSnapshot = &snap
@@ -283,7 +283,7 @@ func (m *MonitorManager) ReconcileDevice(cfg config.Config, device config.Device
 	if err != nil {
 		return err
 	}
-	if prevSnapshot != nil {
+	if nextItem.monitor != nil && prevSnapshot != nil {
 		nextItem.started = prevStarted
 	}
 
@@ -391,19 +391,23 @@ func (m *MonitorManager) MosDNSStatus(deviceID string) MosDNSStatus {
 	}
 	m.mu.RLock()
 	item := m.items[deviceID]
-	m.mu.RUnlock()
 	if item == nil {
+		m.mu.RUnlock()
 		return MosDNSStatus{}
 	}
-	if item.mosdns != nil {
-		return item.mosdns.Status()
+	mosdns := item.mosdns
+	mosdnsCfg := item.device.MosDNS
+	mosdnsInitErr := item.mosdnsInitErr
+	m.mu.RUnlock()
+	if mosdns != nil {
+		return mosdns.Status()
 	}
 	return MosDNSStatus{
-		Enabled:             item.device.MosDNS.Configured(),
-		BaseURL:             item.device.MosDNS.BaseURL,
-		SyncIntervalMinutes: item.device.MosDNS.SyncIntervalMinutes,
-		MatchWindowMinutes:  item.device.MosDNS.MatchWindowMinutes,
-		LastError:           item.mosdnsInitErr,
+		Enabled:             mosdnsCfg.Configured(),
+		BaseURL:             mosdnsCfg.BaseURL,
+		SyncIntervalMinutes: mosdnsCfg.SyncIntervalMinutes,
+		MatchWindowMinutes:  mosdnsCfg.MatchWindowMinutes,
+		LastError:           mosdnsInitErr,
 	}
 }
 
@@ -420,28 +424,36 @@ func (m *MonitorManager) RecognitionStatus(deviceID string) RecognitionStatus {
 	}
 	m.mu.RLock()
 	item := m.items[deviceID]
-	m.mu.RUnlock()
 	if item == nil {
+		m.mu.RUnlock()
 		return RecognitionStatus{}
 	}
-	status := RecognitionStatus{ProtocolAnalysis: item.device.ProtocolAnalysis}
-	if item.mosdns != nil {
-		status.MosDNS = item.mosdns.Status()
+	protocolAnalysis := item.device.ProtocolAnalysis
+	mosdns := item.mosdns
+	mosdnsCfg := item.device.MosDNS
+	mosdnsInitErr := item.mosdnsInitErr
+	m.mu.RUnlock()
+	status := RecognitionStatus{ProtocolAnalysis: protocolAnalysis}
+	if mosdns != nil {
+		status.MosDNS = mosdns.Status()
 	} else {
 		status.MosDNS = MosDNSStatus{
-			Enabled:             item.device.MosDNS.Configured(),
-			BaseURL:             item.device.MosDNS.BaseURL,
-			SyncIntervalMinutes: item.device.MosDNS.SyncIntervalMinutes,
-			MatchWindowMinutes:  item.device.MosDNS.MatchWindowMinutes,
-			LastError:           item.mosdnsInitErr,
+			Enabled:             mosdnsCfg.Configured(),
+			BaseURL:             mosdnsCfg.BaseURL,
+			SyncIntervalMinutes: mosdnsCfg.SyncIntervalMinutes,
+			MatchWindowMinutes:  mosdnsCfg.MatchWindowMinutes,
+			LastError:           mosdnsInitErr,
 		}
 	}
 	return status
 }
 
 func (m *MonitorManager) startMonitor(ctx context.Context, item *managedMonitor, waitPhase bool) error {
+	m.mu.RLock()
+	deviceID := item.device.ID
+	m.mu.RUnlock()
 	if waitPhase {
-		if err := waitForDevicePhase(ctx, item.device.ID); err != nil {
+		if err := waitForDevicePhase(ctx, deviceID); err != nil {
 			return err
 		}
 	}
@@ -451,13 +463,14 @@ func (m *MonitorManager) startMonitor(ctx context.Context, item *managedMonitor,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.items[item.device.ID] != item {
+	if m.items[deviceID] != item {
 		return nil
 	}
 	if err != nil {
+		item.started = false
 		item.err = err.Error()
 		if m.logger != nil {
-			m.logger.Printf("device %s monitor start failed: %v", item.device.ID, err)
+			m.logger.Printf("device %s monitor start failed: %v", deviceID, err)
 		}
 		return err
 	}
@@ -603,7 +616,7 @@ func (m *MonitorManager) Statuses(includeArchived bool, configured []config.Devi
 			SortOrder:         device.SortOrder,
 		}
 		if item := m.items[device.ID]; item != nil {
-			status.Healthy = item.started
+			status.Healthy = item.monitor != nil && item.started
 			status.Error = item.err
 			if item.monitor != nil {
 				overview := item.monitor.Snapshot().Overview
@@ -727,12 +740,15 @@ func (m *MonitorManager) AccessTerminals(deviceID string) []accesscontrol.Termin
 	}
 	m.mu.RLock()
 	item := m.items[deviceID]
-	m.mu.RUnlock()
 	if item == nil {
+		m.mu.RUnlock()
 		return []accesscontrol.Terminal{}
 	}
-	if item.device.Enabled && item.monitor != nil {
-		snapshot := item.monitor.Snapshot()
+	device := item.device
+	mon := item.monitor
+	m.mu.RUnlock()
+	if device.Enabled && mon != nil {
+		snapshot := mon.Snapshot()
 		result := make([]accesscontrol.Terminal, 0, len(snapshot.Terminals))
 		for _, terminal := range snapshot.Terminals {
 			result = append(result, accesscontrol.Terminal{
@@ -745,10 +761,10 @@ func (m *MonitorManager) AccessTerminals(deviceID string) []accesscontrol.Termin
 		}
 		return result
 	}
-	if !item.device.ManagedEnabled() {
+	if !device.ManagedEnabled() {
 		return []accesscontrol.Terminal{}
 	}
-	entry := m.loadOnDemand(item.device)
+	entry := m.loadOnDemand(device)
 	result := make([]accesscontrol.Terminal, len(entry.terminals))
 	for i, terminal := range entry.terminals {
 		result[i] = accesscontrol.Terminal{
@@ -771,17 +787,20 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 	}
 	m.mu.RLock()
 	item := m.items[deviceID]
-	m.mu.RUnlock()
 	if item == nil {
+		m.mu.RUnlock()
 		return accesscontrol.Scope{}
 	}
-	if item.device.Enabled && item.monitor != nil {
-		return ScopeFromTerminalScope(item.monitor.Snapshot().TerminalScope)
+	device := item.device
+	mon := item.monitor
+	m.mu.RUnlock()
+	if device.Enabled && mon != nil {
+		return ScopeFromTerminalScope(mon.Snapshot().TerminalScope)
 	}
-	if !item.device.ManagedEnabled() {
+	if !device.ManagedEnabled() {
 		return accesscontrol.Scope{}
 	}
-	entry := m.loadOnDemand(item.device)
+	entry := m.loadOnDemand(device)
 	return accesscontrol.Scope{
 		Prefixes:        append([]accesscontrol.ScopePrefix(nil), entry.scope.Prefixes...),
 		LocalInterfaces: append([]string(nil), entry.scope.LocalInterfaces...),

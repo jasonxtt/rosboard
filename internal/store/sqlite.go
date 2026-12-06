@@ -1620,15 +1620,31 @@ func (s *Store) PurgeDevice(ctx context.Context, deviceID string) error {
 		return errors.New("device id is required")
 	}
 	if s.owner && deviceID != defaultDeviceID {
-		child, err := s.OpenDevice(deviceID)
-		if err != nil {
-			return fmt.Errorf("open device store for purge: %w", err)
+		s.childrenMu.Lock()
+		child := s.children[deviceID]
+		s.childrenMu.Unlock()
+		if child != nil {
+			if err := child.purgeDeviceData(ctx, deviceID); err != nil {
+				return err
+			}
+			if err := child.purgeDNSData(ctx); err != nil {
+				return err
+			}
+			if err := child.purgePolicyData(ctx); err != nil {
+				return err
+			}
+			s.childrenMu.Lock()
+			if s.children[deviceID] == child {
+				delete(s.children, deviceID)
+			}
+			s.childrenMu.Unlock()
+			_ = child.db.Close()
 		}
-		if err := child.purgeDeviceData(ctx, deviceID); err != nil {
-			return err
-		}
-		if err := child.purgeDNSData(ctx); err != nil {
-			return err
+		dbPath := filepath.Join(s.dataDir, "devices", safeDeviceFilename(deviceID)+".db")
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if err := os.Remove(dbPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove device database %s: %w", filepath.Base(dbPath+suffix), err)
+			}
 		}
 		// Remove the legacy shared copy as well so a later rollback cannot
 		// resurrect data that the user explicitly purged.
@@ -1637,7 +1653,10 @@ func (s *Store) PurgeDevice(ctx context.Context, deviceID string) error {
 	if err := s.purgeDeviceData(ctx, deviceID); err != nil {
 		return err
 	}
-	return s.purgeDNSData(ctx)
+	if err := s.purgeDNSData(ctx); err != nil {
+		return err
+	}
+	return s.purgePolicyData(ctx)
 }
 
 // purgeDNSData clears the DNS observations, learned features, and sync state

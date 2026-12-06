@@ -131,6 +131,35 @@ func (s *Service) nativeDevice(d config.DeviceConfig) (*nativeDevice, error) {
 	return n, nil
 }
 
+// PurgeDevice removes in-memory container state and on-disk journal/staging
+// files for a permanently deleted device.
+func (s *Service) PurgeDevice(d config.DeviceConfig) {
+	if s == nil || s.NativeStateDir == "" {
+		return
+	}
+	key := nativeKey(d)
+	s.native.mu.Lock()
+	var n *nativeDevice
+	if s.native.devices != nil {
+		n = s.native.devices[key]
+		delete(s.native.devices, key)
+	}
+	s.native.mu.Unlock()
+	if n != nil {
+		n.mu.Lock()
+		if n.cancel != nil {
+			n.cancel()
+		}
+		if n.release != nil {
+			n.release()
+			n.release = nil
+		}
+		n.mu.Unlock()
+	}
+	_ = os.Remove(filepath.Join(s.NativeStateDir, "containers", key+".json"))
+	_ = os.RemoveAll(filepath.Join(s.NativeStateDir, "container-staging", key))
+}
+
 // Journal is private, atomically replaced and synced before every side effect.
 func (n *nativeDevice) save() error {
 	data, err := json.Marshal(n.state)

@@ -722,6 +722,17 @@ func (m *Monitor) Snapshot() model.DashboardSnapshot {
 	return snapshot
 }
 
+func cloneTerminalDetail(detail model.TerminalDetail) model.TerminalDetail {
+	detail.Terminal = cloneTerminal(detail.Terminal)
+	detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
+	detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
+	detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
+	detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
+	detail.FamilySummaries = cloneTerminalSummaries(detail.FamilySummaries)
+	detail.FamilyFlows = cloneFamilyFlows(detail.FamilyFlows)
+	return detail
+}
+
 func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -730,11 +741,7 @@ func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	if !ok {
 		return model.TerminalDetail{}, false
 	}
-	detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
-	detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
-	detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
-	detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
-	return detail, true
+	return cloneTerminalDetail(detail), true
 }
 
 func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName string) (model.TerminalDetail, error) {
@@ -760,12 +767,14 @@ func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName str
 		return model.TerminalDetail{}, store.ErrTerminalNotFound
 	}
 	applyTerminalMetadata(&detail.Terminal, customName)
+	updatedSummaries := make(map[string]model.Terminal, len(detail.FamilySummaries))
 	for family, summary := range detail.FamilySummaries {
 		applyTerminalMetadata(&summary, customName)
-		detail.FamilySummaries[family] = summary
+		updatedSummaries[family] = summary
 	}
+	detail.FamilySummaries = updatedSummaries
 	m.terminalDetails[id] = detail
-	return detail, nil
+	return cloneTerminalDetail(detail), nil
 }
 
 func mergeLatestTerminalMetadata(terminals []model.Terminal, details map[string]model.TerminalDetail, currentDetails map[string]model.TerminalDetail) {

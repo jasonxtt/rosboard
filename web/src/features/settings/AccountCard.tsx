@@ -265,7 +265,7 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
 
       <Modal open={replaceOpen} persistent onClose={replaceBusy ? () => undefined : () => setReplaceOpen(false)} title="一键更换 RouterOS 接入账号">
         <div className="replace-account">
-          <p className="faint">{transferPermissionHelp}验证通过后 rosboard 会替换保存的凭据并重启。</p>
+          <p className="faint">{transferPermissionHelp}验证通过后 rosboard 会替换保存的凭据并立即生效。</p>
           {session ? (
             <>
               <div className="script-block">

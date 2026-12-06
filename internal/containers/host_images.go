@@ -299,13 +299,18 @@ func (s *Service) cleanupLocalImage(d config.DeviceConfig, id string, owned []st
 	return os.Remove(dir)
 }
 
+func hasUncleanedGenerated(n *nativeDevice) bool {
+	for _, r := range n.state.Jobs {
+		if r.Generated != nil && !r.Generated.Cleaned {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileImages is background/operation work, never a GET side effect. Caller
 // holds the device gate. Cleanup intent is durable before either filesystem write.
 func (s *Service) reconcileImages(ctx context.Context, d config.DeviceConfig, n *nativeDevice) error {
-	rows, e := s.ReaderFor(d).ContainerRead(ctx, routeros.ContainerList)
-	if e != nil {
-		return e
-	}
 	n.mu.Lock()
 	records := []*nativeRecord{}
 	for _, r := range n.state.Jobs {
@@ -314,6 +319,13 @@ func (s *Service) reconcileImages(ctx context.Context, d config.DeviceConfig, n 
 		}
 	}
 	n.mu.Unlock()
+	if len(records) == 0 {
+		return nil
+	}
+	rows, e := s.ReaderFor(d).ContainerRead(ctx, routeros.ContainerList)
+	if e != nil {
+		return e
+	}
 	for _, r := range records {
 		g := r.Generated
 		if g.ContainerID == "" {
@@ -385,6 +397,11 @@ func (s *Service) reconcileImages(ctx context.Context, d config.DeviceConfig, n 
 	return nil
 }
 func (s *Service) imageCleanupLoop(ctx context.Context, d config.DeviceConfig, n *nativeDevice) {
+	defer func() {
+		n.mu.Lock()
+		n.cleanupStarted = false
+		n.mu.Unlock()
+	}()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -402,8 +419,9 @@ func (s *Service) imageCleanupLoop(ctx context.Context, d config.DeviceConfig, n
 		}
 		n.mu.Lock()
 		busy := n.running || activeRecord(n) != nil
+		pending := hasUncleanedGenerated(n)
 		n.mu.Unlock()
-		if busy {
+		if busy || !pending {
 			continue
 		}
 		release, ok := s.native.gate.TryAcquire(d.ID)

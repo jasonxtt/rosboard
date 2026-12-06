@@ -156,6 +156,16 @@ func TestPrepareBoundariesAndQuota(t *testing.T) {
 	if _, e := os.Stat(filepath.Join(outside, "escape")); !os.IsNotExist(e) {
 		t.Fatal("created outside staging")
 	}
+	// Symlinked ancestor above base (e.g. macOS /var or symlinked Linux data_dir) must be accepted.
+	realRoot := t.TempDir()
+	linkedParent := filepath.Join(t.TempDir(), "data-link")
+	if e := os.Symlink(realRoot, linkedParent); e != nil {
+		t.Fatal(e)
+	}
+	linkedBase := filepath.Join(linkedParent, "container-staging")
+	if e := SafeDirectory(linkedBase, filepath.Join(linkedBase, "dev", "job")); e != nil {
+		t.Fatalf("SafeDirectory rejected symlinked ancestor above base: %v", e)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, e := Prepare(ctx, base, filepath.Join(base, "cancel"), "alpine:latest", "amd64", "", http.DefaultTransport, func(Artifact) error { return nil }, func(string) {}); e == nil {

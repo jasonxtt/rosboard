@@ -18,9 +18,9 @@ type DevicesSectionProps = {
 
 type EditorMode = { kind: 'list' } | { kind: 'choice' } | { kind: 'quick' } | { kind: 'manual' } | { kind: 'edit'; device: SettingsDevice }
 
-/** Restart progress banner (§9.4: 已保存，等待面板重启…). */
+/** Restart progress banner (§9.4: shown only when a fallback restart is actually triggered). */
 export function RestartingBanner({ gate }: { gate: RestartingActionState }) {
-  if (!gate.waiting) return null
+  if (!gate.restarting) return null
   return (
     <div className="restart-banner" role="status" aria-live="polite">
       <span className="restart-banner-dot" aria-hidden="true" />

@@ -240,3 +240,51 @@ func TestHostImageKeepsAdmissionProxySnapshot(t *testing.T) {
 		t.Fatalf("job did not retain admission transport: state=%s captures=%d uploads=%d", j.State, captures.Load(), uploads.Load())
 	}
 }
+
+func TestReconcileImagesSkipsRouterReadWhenNoPendingGeneratedImages(t *testing.T) {
+	s, d, _ := nativeFixture(t)
+	var reads atomic.Int32
+	s.ReaderFor = func(config.DeviceConfig) Reader {
+		return countingContainerReader{reads: &reads}
+	}
+	n, err := s.nativeDevice(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileImages(context.Background(), d, n); err != nil {
+		t.Fatalf("reconcileImages with no pending jobs: %v", err)
+	}
+	if reads.Load() != 0 {
+		t.Fatalf("expected 0 RouterOS container reads when no generated images are pending, got %d", reads.Load())
+	}
+
+	// Cancelling imageCleanupLoop must reset cleanupStarted so re-enabling can restart it.
+	ctx, cancel := context.WithCancel(context.Background())
+	s.StartImageWorkers(ctx, []config.DeviceConfig{d})
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		n.mu.Lock()
+		started := n.cleanupStarted
+		n.mu.Unlock()
+		if !started {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	n.mu.Lock()
+	started := n.cleanupStarted
+	n.mu.Unlock()
+	if started {
+		t.Fatal("expected cleanupStarted to reset after imageCleanupLoop exits")
+	}
+}
+
+type countingContainerReader struct {
+	reads *atomic.Int32
+}
+
+func (r countingContainerReader) ContainerRead(context.Context, routeros.ContainerMenu) ([]routeros.RouterOSObject, error) {
+	r.reads.Add(1)
+	return nil, errors.New("unexpected RouterOS read")
+}

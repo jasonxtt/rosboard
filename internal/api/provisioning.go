@@ -563,7 +563,7 @@ func (s *Server) serveCompleteProvisioning(writer http.ResponseWriter, request *
 			}
 			existing = &current
 			devicePayload.Name = current.Name
-			devicePayload.Enabled = current.Enabled
+			devicePayload.Enabled = true
 			devicePayload.TrafficInterfaces = current.RouterOS.TrafficInterfaces
 			if strings.TrimSpace(payload.VerificationToken) == "" {
 				devicePayload.TrafficScope = current.RouterOS.TrafficScope
