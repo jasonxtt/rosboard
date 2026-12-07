@@ -81,7 +81,7 @@ func (s *Server) serveContainers(writer http.ResponseWriter, request *http.Reque
 		}
 		ctx, cancel := context.WithTimeout(request.Context(), 20*time.Second)
 		defer cancel()
-		if s.containers.DownloadSnapshot != nil && ((operation.Action == "create" && operation.Draft.ImageSource != "archive") || operation.Action == "update") {
+		if s.containers.DownloadSnapshot != nil && ((operation.Action == "create" && operation.Draft.ImageSource != "archive") || (operation.Action == "update" && operation.Draft.ArchiveID == "")) {
 			initialized, err := s.automaticTransfer(ctx, device)
 			if err != nil {
 				writeAPIError(writer, 502, "transfer_connection_failed", err.Error())

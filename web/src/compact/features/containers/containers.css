@@ -984,3 +984,38 @@ button.ct-tree-row.ct-tree-create:hover:not(:disabled) {
 /* The Compact shell already supplies the page title in its topbar. */
 .ct-page-head h1 { display: none; }
 .ct-page-head { justify-content: flex-end; }
+
+.ct-dropzone {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  padding: 18px 12px;
+  border: 1px dashed var(--ct-border);
+  border-radius: var(--ct-control-radius);
+  color: var(--ct-muted);
+  font-weight: 400;
+  text-align: center;
+  cursor: pointer;
+}
+.ct-dropzone:hover,
+.ct-dropzone:focus-within,
+.ct-dropzone.is-dragging {
+  border-color: var(--ct-accent);
+  background: color-mix(in srgb, var(--ct-accent) 7%, transparent);
+}
+.ct-dropzone.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.ct-dropzone-title {
+  color: var(--ct-text);
+  font-weight: 550;
+}
+.ct-dropzone-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}

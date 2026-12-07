@@ -24,7 +24,8 @@ import {
   newRequestId,
 } from './drafts'
 import { ContainerEditor } from './ContainerEditor'
-import type { Action, ContainerLog, Draft, Item, Job, Snapshot } from './types'
+import { ImageUpload } from './ImageUpload'
+import type { Action, ContainerLog, Draft, ImageArchive, Item, Job, Snapshot } from './types'
 
 const actionLabels: Record<Action, string> = {
   create: '创建容器',
@@ -124,6 +125,8 @@ export function ContainerPage({
   const [confirm, setConfirm] = useState<{ action: Action; item: Item } | null>(
     null,
   )
+  const [updateArchive, setUpdateArchive] = useState<ImageArchive | null>(null),
+    [uploading, setUploading] = useState(false)
   const [logItem, setLogItem] = useState<Item | null>(null),
     [logs, setLogs] = useState<ContainerLog[] | null>(null),
     [logError, setLogError] = useState('')
@@ -327,8 +330,11 @@ export function ContainerPage({
     }
   }
   const requestAction = (action: Action, item: Item) => {
-    if (['delete', 'update', 'adopt', 'restart'].includes(action))
+    if (['delete', 'update', 'adopt', 'restart'].includes(action)) {
+      setUpdateArchive(null)
+      setError('')
       setConfirm({ action, item })
+    }
     else void run(action, item.id)
   }
   const heading = (key: string, label: string) => (
@@ -695,34 +701,61 @@ export function ContainerPage({
           </section>
         </ContainerDialog>
       )}
-      {confirm && (
-        <ContainerDialog title={actionLabels[confirm.action]} busy={sending} onClose={() => setConfirm(null)}>
+      {confirm && (() => {
+        const archiveUpdate = confirm.action === 'update' && confirm.item.config.imageSource === 'archive'
+        return (
+        <ContainerDialog title={actionLabels[confirm.action]} busy={sending || uploading} onClose={() => setConfirm(null)}>
           <p>{confirm.item.name}</p>
           <p>
             {confirm.action === 'adopt'
               ? '明确将此容器纳入 rosboard 管理。现有 VETH、环境变量列表和挂载保持原归属，共享对象不自动接管。'
               : confirm.action === 'delete'
                 ? '只删除容器及 rosboard 独立创建并记录归属的对象。独占运行目录及其内容会一并删除，不再改名备份。共享运行目录或与挂载数据重叠时会阻止删除；独立挂载数据保持保留。'
+                : archiveUpdate
+                  ? '此容器使用本地上传镜像，请上传新的镜像归档。确认后在新的运行目录导入新镜像，完成后切换容器；原运行目录改名保留，挂载数据保留，切换会暂时中断服务。'
                 : confirm.action === 'update'
                   ? c.mode === 'simulation' ? '模拟重新下载镜像并替换容器，保留配置和存储数据。' : '在新的运行目录重新导入镜像，完成后切换容器。将原运行目录改名保留，挂载数据保留；切换会暂时中断服务。'
                   : '容器运行会暂时中断。'}
             {confirm.item.sharedVeth.length > 0 &&
               ` VETH 共享关系：${confirm.item.sharedVeth.join(', ')}。`}
           </p>
+          {archiveUpdate && (
+            <ImageUpload
+              deviceId={deviceId}
+              archives={snapshot.options.archives.filter(
+                (a) => a.remotePath.replace(/^\//, '') !== confirm.item.config.archiveFile.replace(/^\//, ''),
+              )}
+              simulated={c.mode === 'simulation'}
+              enabled={c.writes}
+              archiveFile={updateArchive?.remotePath || ''}
+              onBusy={setUploading}
+              onUploaded={setUpdateArchive}
+            />
+          )}
+          {error && <p className="ct-alert" role="alert">{error}</p>}
           <div className="ct-actions">
-            <ContainerButton disabled={sending} onClick={() => setConfirm(null)}>
+            <ContainerButton disabled={sending || uploading} onClick={() => setConfirm(null)}>
               取消
             </ContainerButton>
             <ContainerButton
               className={confirm.action === 'delete' ? 'ct-danger' : 'ct-primary'}
-              disabled={sending}
-              onClick={() => void run(confirm.action, confirm.item.id)}
+              disabled={sending || uploading || (archiveUpdate && !updateArchive)}
+              onClick={() =>
+                void run(
+                  confirm.action,
+                  confirm.item.id,
+                  archiveUpdate && updateArchive
+                    ? { ...confirm.item.config, archiveId: updateArchive.id, archiveFile: updateArchive.remotePath }
+                    : undefined,
+                )
+              }
             >
               {sending ? '正在提交…' : c.mode === 'simulation' ? '确认模拟操作' : '确认操作'}
             </ContainerButton>
           </div>
         </ContainerDialog>
-      )}
+        )
+      })()}
     </section>
   )
 }
