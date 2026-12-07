@@ -496,6 +496,9 @@ func TestNativeArchiveUpdateRequiresAndUsesNewArchive(t *testing.T) {
 	if _, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "update", TargetID: created.TargetID, RequestID: "archive-update-missing"}); err == nil || !strings.Contains(err.Error(), "镜像归档") {
 		t.Fatalf("archive update without a new archive accepted: %v", err)
 	}
+	if _, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "update", TargetID: created.TargetID, RequestID: "archive-update-same", Draft: Draft{ImageSource: "archive", ArchiveID: "old-archive"}}); err == nil || !strings.Contains(err.Error(), "相同") {
+		t.Fatalf("archive update from the current archive accepted: %v", err)
+	}
 	f.mu.Lock()
 	name := f.rows[routeros.ContainerList][0]["name"]
 	f.mu.Unlock()

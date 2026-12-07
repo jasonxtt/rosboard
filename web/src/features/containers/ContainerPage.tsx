@@ -332,6 +332,7 @@ export function ContainerPage({
   const requestAction = (action: Action, item: Item) => {
     if (['delete', 'update', 'adopt', 'restart'].includes(action)) {
       setUpdateArchive(null)
+      setError('')
       setConfirm({ action, item })
     }
     else void run(action, item.id)
@@ -721,7 +722,9 @@ export function ContainerPage({
           {archiveUpdate && (
             <ImageUpload
               deviceId={deviceId}
-              archives={snapshot.options.archives}
+              archives={snapshot.options.archives.filter(
+                (a) => a.remotePath.replace(/^\//, '') !== confirm.item.config.archiveFile.replace(/^\//, ''),
+              )}
               simulated={c.mode === 'simulation'}
               enabled={c.writes}
               archiveFile={updateArchive?.remotePath || ''}
@@ -729,6 +732,7 @@ export function ContainerPage({
               onUploaded={setUpdateArchive}
             />
           )}
+          {error && <p className="ct-alert" role="alert">{error}</p>}
           <div className="ct-actions">
             <ContainerButton disabled={sending || uploading} onClick={() => setConfirm(null)}>
               取消

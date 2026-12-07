@@ -1093,6 +1093,8 @@ func (s *Service) plan(ctx context.Context, d config.DeviceConfig, req ActionReq
 					return nil, nil, operationError(400, "archive_required", "本地上传镜像的容器更新需要先上传新的镜像归档")
 				}
 				draft.ArchiveID, draft.ArchiveFile = req.Draft.ArchiveID, ""
+			} else if req.Draft.ArchiveID != "" {
+				return nil, nil, operationError(400, "archive_not_applicable", "镜像仓库容器的更新不使用本地镜像归档")
 			}
 		}
 		resolved := Resolve(draft, snap)
@@ -1101,6 +1103,9 @@ func (s *Service) plan(ctx context.Context, d config.DeviceConfig, req ActionReq
 		}
 		e := resolved.Effective
 		fields := resolved.ContainerFields
+		if req.Action == "update" && e.ImageSource == "archive" && strings.TrimPrefix(e.ArchiveFile, "/") == strings.TrimPrefix(selected.Config.ArchiveFile, "/") {
+			return nil, nil, operationError(409, "archive_unchanged", "所选镜像归档与容器当前使用的相同，请上传新的镜像归档")
+		}
 		if f := fields["file"]; f != "" {
 			fields["file"] = strings.TrimPrefix(f, "/")
 		}

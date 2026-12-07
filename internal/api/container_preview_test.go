@@ -408,6 +408,12 @@ func (m *simulation) apply(job *simulatedJob) {
 				item.Status = "stopped"
 			case "update":
 				job.Retained = append(job.Retained, item.Config.RootDir)
+				for _, archive := range s.Options.Archives {
+					if item.Config.ImageSource == "archive" && archive.ID == job.draft.ArchiveID {
+						item.Image, item.Config.Image = archive.Reference, archive.Reference
+						item.Config.ArchiveFile = archive.RemotePath
+					}
+				}
 			case "adopt":
 				item.Ownership = "managed"
 				job.Retained = append(job.Retained, "existing-veth:"+item.Network.VETH)
