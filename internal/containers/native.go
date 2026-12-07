@@ -1086,6 +1086,14 @@ func (s *Service) plan(ctx context.Context, d config.DeviceConfig, req ActionReq
 		if req.Action == "update" {
 			draft = selected.Config
 			draft.StartAfterCreate = selected.Status == "running"
+			// an uploaded image cannot be re-pulled: the update must name a
+			// newly uploaded archive, everything else stays as configured
+			if draft.ImageSource == "archive" {
+				if req.Draft.ArchiveID == "" {
+					return nil, nil, operationError(400, "archive_required", "本地上传镜像的容器更新需要先上传新的镜像归档")
+				}
+				draft.ArchiveID, draft.ArchiveFile = req.Draft.ArchiveID, ""
+			}
 		}
 		resolved := Resolve(draft, snap)
 		if len(resolved.Errors) != 0 {

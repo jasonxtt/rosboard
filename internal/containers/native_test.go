@@ -477,3 +477,33 @@ func TestNativeEditRestoresImageDefaultsWithoutBlankOverrides(t *testing.T) {
 		t.Fatal("replay issued another write")
 	}
 }
+
+func TestNativeArchiveUpdateRequiresAndUsesNewArchive(t *testing.T) {
+	s, d, f := nativeFixture(t)
+	n, err := s.nativeDevice(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.state.Archives = []ImageArchive{
+		{ID: "old-archive", Reference: "example/app:1", Architecture: "amd64", RemotePath: "/sata1/rosboard/images/old-archive.tar"},
+		{ID: "new-archive", Reference: "example/app:2", Architecture: "amd64", RemotePath: "/sata1/rosboard/images/new-archive.tar"},
+	}
+	n.mu.Unlock()
+	draft := draftFixture()
+	draft.ImageSource, draft.ArchiveID, draft.Image = "archive", "old-archive", ""
+	created := nativeSubmit(t, s, d, ActionRequest{Action: "create", RequestID: "archive-create", Draft: draft})
+	if _, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "update", TargetID: created.TargetID, RequestID: "archive-update-missing"}); err == nil || !strings.Contains(err.Error(), "镜像归档") {
+		t.Fatalf("archive update without a new archive accepted: %v", err)
+	}
+	f.mu.Lock()
+	name := f.rows[routeros.ContainerList][0]["name"]
+	f.mu.Unlock()
+	nativeSubmit(t, s, d, ActionRequest{Action: "update", TargetID: created.TargetID, RequestID: "archive-update", Draft: Draft{ImageSource: "archive", ArchiveID: "new-archive"}})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rows := f.rows[routeros.ContainerList]
+	if len(rows) != 1 || rows[0]["file"] != "sata1/rosboard/images/new-archive.tar" || rows[0]["name"] != name {
+		t.Fatalf("container was not replaced from the new archive: %+v", rows)
+	}
+}
