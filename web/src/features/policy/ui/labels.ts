@@ -84,8 +84,10 @@ export function planKindLabel(kind: string): string {
     structural: '结构变更',
     'egress-state': '出口状态',
     'egress-delete': '删除出口',
-    'routing-rule-save': '保存分流规则',
-    'routing-rule-delete': '删除分流规则',
+    'routing-policy': '流量规则变更',
+    'routing-rule-save': '保存流量规则',
+    'routing-rule-delete': '删除流量规则',
+    'routing-rule-reorder': '调整规则顺序',
     'access-rule-save': '保存访问规则',
     'access-rule-delete': '删除访问规则',
     'access-control-sync': '访问控制同步',
@@ -99,11 +101,11 @@ export function planKindLabel(kind: string): string {
 export function planDomainLabel(domain?: string): string {
   switch (domain) {
     case 'routing':
-      return '策略路由'
+      return '流量规则'
     case 'access':
       return '访问控制'
     case 'combined':
-      return '策略路由 + 访问控制'
+      return '流量规则（含历史清理）'
     default:
       return '—'
   }
@@ -132,11 +134,12 @@ export function planMenuLabel(menu?: string): string {
     'ipv6/firewall/mangle': 'IPv6 流量标记',
     'ip/firewall/address-list': 'IPv4 地址列表',
     'ipv6/firewall/address-list': 'IPv6 地址列表',
-    'ip/firewall/filter': 'IPv4 访问控制',
-    'ipv6/firewall/filter': 'IPv6 访问控制',
+    'ip/firewall/filter': 'IPv4 防火墙过滤',
+    'ipv6/firewall/filter': 'IPv6 防火墙过滤',
     'ip/firewall/nat': 'IPv4 NAT',
     'ipv6/firewall/nat': 'IPv6 NAT',
     'ip/dns': 'DNS',
+    'ip/dns/forwarders': 'DNS 转发器',
     'ip/dns/static': 'DNS 静态记录',
   }
   return labels[menu ?? ''] ?? (menu || 'RouterOS 对象')

@@ -19,6 +19,8 @@ type RoutingSourcePickerProps = {
   subject: Subject
   terminals: PolicyTerminal[]
   busy: boolean
+  /** 统一流量规则允许「全部内网客户端 (all)」来源类型 */
+  allowAll?: boolean
   onKindChange: (kind: RoutingSourceSelectionKind) => void
   onInterfaceSource: (next: RoutingInterfaceSource) => void
   onExcludeText: (text: string) => void
@@ -28,40 +30,55 @@ type RoutingSourcePickerProps = {
 }
 
 const kindLabels: Partial<Record<RoutingSourceSelectionKind, string>> = {
+  all: '全部内网客户端',
   interface: '指定接口',
   device: '指定终端',
-  ip: '指定 IP 范围',
+  ip: '指定 IP / 网段',
 }
 
 function factWarning(warnings: string[]): string | null {
   return warnings.length ? warnings.slice(0, 2).join('；') : null
 }
 
-export function RoutingSourcePicker({ sourceKind, interfaceSource, excludeText, ipText, sourceSelectors, sourceSelectorError, discovery, trafficIngress, subject, terminals, busy, onKindChange, onInterfaceSource, onExcludeText, onIpText, onIngress, onSubject }: RoutingSourcePickerProps) {
+export function RoutingSourcePicker({ sourceKind, interfaceSource, excludeText, ipText, sourceSelectors, sourceSelectorError, discovery, trafficIngress, subject, terminals, busy, allowAll = false, onKindChange, onInterfaceSource, onExcludeText, onIpText, onIngress, onSubject }: RoutingSourcePickerProps) {
   const selectedLists = new Set(trafficIngress.interfaceLists)
-  const sourceFactNotice = sourceSelectors && !sourceSelectors.available
+  const sourceFactNotice = sourceKind === 'interface' && sourceSelectors && !sourceSelectors.available
     ? sourceSelectors.reason || '无法读取 RouterOS 接口事实；请刷新后重试。'
-    : sourceSelectors && sourceSelectors.factStatus === 'partial'
+    : sourceKind === 'interface' && sourceSelectors && sourceSelectors.factStatus === 'partial'
       ? '部分 RouterOS selector 事实暂不可用；已返回的事实仍可选择，apply 时会再次 fresh preflight。'
       : null
+  const availableKinds: RoutingSourceKind[] = allowAll ? ['all', 'interface', 'device', 'ip'] : ['interface', 'device', 'ip']
 
   return <section className="pol-section">
-    <h4 className="pol-section-title">来源范围</h4>
+    <h4 className="pol-section-title">匹配来源（谁的流量）</h4>
     {sourceKind === 'legacy' ? <>
-      <p className="pol-hint">这是旧规则的兼容编辑模式，仅保留原有 Subject + TrafficIngress matcher 语义；它不是新规则的来源资格门。新规则请使用下面的 typed source scope。</p>
+      <p className="pol-hint">这是旧规则的兼容编辑模式，保留原有 Subject + TrafficIngress 语义；也可以点击下方按钮切换到新版来源类型。</p>
+      {allowAll ? <div className="pol-choice-list pol-choice-row" role="radiogroup" aria-label="切换来源类型">
+        {availableKinds.map((kind) => <label key={kind} className="pol-choice">
+          <input type="radio" checked={false} disabled={busy} onChange={() => onKindChange(kind)} />
+          <span><strong>切换为{kindLabels[kind]}</strong></span>
+        </label>)}
+      </div> : null}
       <LegacyIngressPicker discovery={discovery} trafficIngress={trafficIngress} selectedLists={selectedLists} subject={subject} busy={busy} onIngress={onIngress} />
       <SubjectSelector terminals={terminals} value={subject} allowExcluded excludedDisabled={!hasTrafficIngress(trafficIngress)} requireObservedAddress onChange={onSubject} />
     </> : <>
-      <p className="pol-hint">来源范围三选一：指定接口（可多选并排除个别地址）、指定终端或指定 IP 范围；TrafficIngress discovery 只提供事实与推荐，不决定选择资格。</p>
       <div className="pol-choice-list pol-choice-row" role="radiogroup" aria-label="来源范围类型">
-        {(['interface', 'device', 'ip'] as const).map((kind) => <label key={kind} className={`pol-choice${sourceKind === kind ? ' pol-choice-active' : ''}`}>
+        {availableKinds.map((kind) => <label key={kind} className={`pol-choice${sourceKind === kind ? ' pol-choice-active' : ''}`}>
           <input type="radio" checked={sourceKind === kind} disabled={busy} onChange={() => onKindChange(kind)} />
           <span><strong>{kindLabels[kind]}</strong><small>{sourceKindDescription(kind)}</small></span>
         </label>)}
       </div>
-      {sourceSelectorError ? <Notice tone="warn" title="RouterOS 来源事实读取失败">{sourceSelectorError}</Notice> : null}
+      {sourceKind === 'interface' && sourceSelectorError ? <Notice tone="warn" title="RouterOS 来源事实读取失败">{sourceSelectorError}</Notice> : null}
       {sourceFactNotice ? <Notice tone="warn" title="来源事实状态">{sourceFactNotice}</Notice> : null}
-      {sourceSelectors?.warnings.length ? <p className="pol-hint">推荐分析：{factWarning(sourceSelectors.warnings)}</p> : null}
+      {sourceKind === 'interface' && sourceSelectors?.warnings.length ? <p className="pol-hint">推荐分析：{factWarning(sourceSelectors.warnings)}</p> : null}
+      {sourceKind === 'all' ? <>
+        <p className="pol-hint">自动匹配设备监控发现的全部可信内网客户端网段（IPv4/IPv6），不会扩大到外部接口。</p>
+        <label className="pol-prefix-field">
+          <span className="field-label">排除以下来源 IP / CIDR（可选）</span>
+          <Textarea rows={3} value={excludeText} disabled={busy} onChange={onExcludeText} placeholder={'10.0.0.10\n10.0.0.100-10.0.0.199\nfd86::/64'} ariaLabel="排除的来源 IP 或 CIDR" />
+          <small className="faint">每行一个 IPv4、IPv6、CIDR 或 IP 段（如 10.0.0.100-10.0.0.199）；命中排除列表的客户端不适用本规则。</small>
+        </label>
+      </> : null}
       {sourceKind === 'interface' ? <>
         <InterfaceMultiSelect title="RouterOS 接口" selected={interfaceSource.interfaces} items={sourceSelectors?.interfaces ?? []} busy={busy} onToggle={(name) => onInterfaceSource({ ...interfaceSource, interfaces: toggleName(interfaceSource.interfaces, name) })} />
         <InterfaceListMultiSelect title="RouterOS 接口列表" selected={interfaceSource.interfaceLists} items={sourceSelectors?.interfaceLists ?? []} busy={busy} onToggle={(name) => onInterfaceSource({ ...interfaceSource, interfaceLists: toggleName(interfaceSource.interfaceLists, name) })} />
@@ -87,9 +104,10 @@ function toggleName(values: string[], name: string): string[] {
 
 function sourceKindDescription(kind: RoutingSourceKind): string {
   switch (kind) {
-    case 'interface': return '匹配从所选接口或接口列表进入的流量，可多选；可再排除个别来源地址。'
-    case 'device': return '复用 rosboard 已识别终端与现有 identity/IP binding，勾选即可多选。'
-    case 'ip': return '直接匹配来源地址或网段，不依赖 TrafficIngress。'
+    case 'all': return '匹配所有局域网客户端网段，可按 IP/CIDR 排除例外设备。'
+    case 'interface': return '匹配从所选接口或接口列表进入的流量，可再排除个别地址。'
+    case 'device': return '勾选已识别终端（支持 MAC 自动跟随 IP 变化或固定地址）。'
+    case 'ip': return '直接匹配指定来源 IP、CIDR 网段或 IP 区间。'
     default: return ''
   }
 }

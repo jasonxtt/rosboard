@@ -145,9 +145,23 @@ export type Egress = {
   families: EgressFamily[]
 }
 
+export type TrafficRuleAction = 'egress' | 'direct' | 'block'
+export type TrafficRuleTargetScope = 'targets' | 'internet'
+export type TrafficRuleMemberStatus = {
+  terminalId: string
+  binding: SubjectBinding
+  state: string
+  ipv4: string[]
+  ipv6: string[]
+  reason?: string
+}
+
 export type RoutingRule = {
   id: string
   name: string
+  action?: TrafficRuleAction
+  targetScope?: TrafficRuleTargetScope
+  schedule?: import('./schedule').AccessSchedule
   subject: Subject
   ingress: TrafficIngressScope
   sourceScope?: RoutingSourceScope
@@ -157,6 +171,20 @@ export type RoutingRule = {
   enabled: boolean
   includeKeywordDomains: boolean
   revision: number
+  members?: TrafficRuleMemberStatus[]
+  status?: string
+  issues?: string[]
+}
+
+export type UnifiedTrafficOverview = {
+  egresses: Egress[]
+  rules: RoutingRule[]
+  targetLists: TargetList[]
+  terminals: PolicyTerminal[]
+  trafficIngress: TrafficIngressScope
+  boundary: string
+  applied: boolean
+  state: { desiredRevision: number; appliedRevision: number; applied: boolean }
 }
 
 export const DEFAULT_INCLUDE_KEYWORD_DOMAINS = false
@@ -239,11 +267,18 @@ export type PolicyPlan = {
   operations: PlanOperation[]
   targetPromotions?: TargetVersionPromotion[]
   executionGroups: ExecutionGroup[]
+  internetEgressCandidates?: Record<string, Array<{ interface: string; type: string; running: boolean; reason?: string }>>
   planHash: string
   state: string
 }
 export type PlanEnvelope = { plan: PolicyPlan; planId: string; planHash: string; readOnly: boolean }
-export type PolicyPlanProposal = { egress?: Egress; trafficIngress?: TrafficIngressScope; routingRule?: RoutingRule; presetSelections?: ApplicationPresetSelection[] }
+export type PolicyPlanProposal = {
+  egress?: Egress
+  trafficIngress?: TrafficIngressScope
+  routingRule?: RoutingRule
+  ruleOrder?: string[]
+  presetSelections?: ApplicationPresetSelection[]
+}
 export type AccessRuleDraft = Omit<AccessRule, 'members' | 'status' | 'issues'> & {
   presetSelections?: ApplicationPresetSelection[]
   /** Manual internet-egress pick when retrying a save blocked by access_internet_egress_unavailable. */
@@ -401,11 +436,65 @@ function parseEgress(value: unknown): Egress {
   }
 }
 
+function parseScheduleValue(value: unknown): import('./schedule').AccessSchedule {
+  if (!value || typeof value !== 'object') return alwaysAccessSchedule()
+  const scheduleObject = objectValue(value)
+  const scheduleWindows = Array.isArray(scheduleObject.windows) ? scheduleObject.windows.map((raw) => {
+    const window = objectValue(raw)
+    return {
+      days: stringArray(window.days).filter((day): day is import('./schedule').AccessWeekday => ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].includes(day)),
+      start: stringValue(window.start),
+      end: stringValue(window.end),
+    }
+  }) : []
+  return normalizeAccessSchedule({ mode: stringValue(scheduleObject.mode) === 'weekly' ? 'weekly' : 'always', windows: scheduleWindows })
+}
+
+function parseRuleMembers(value: unknown): TrafficRuleMemberStatus[] {
+  return Array.isArray(value) ? value.map((raw) => {
+    const member = objectValue(raw)
+    return {
+      terminalId: stringValue(member.terminalId),
+      binding: stringValue(member.binding) === 'fixed' ? 'fixed' as const : 'auto' as const,
+      state: stringValue(member.state),
+      ipv4: stringArray(member.ipv4),
+      ipv6: stringArray(member.ipv6),
+      reason: stringValue(member.reason) || undefined,
+    }
+  }) : []
+}
+
 function parseRoutingRule(value: unknown): RoutingRule {
   const object = objectValue(value)
   const ingress = objectValue(object.ingress)
   const sourceScope = parseRoutingSourceScope(object.sourceScope)
-  return { id: stringValue(object.id), name: stringValue(object.name), subject: parseSubject(object.subject), ingress: { interfaceLists: stringArray(ingress.interfaceLists), interfaces: stringArray(ingress.interfaces) }, ...(sourceScope ? { sourceScope } : {}), targetListIds: stringArray(object.targetListIds), egressId: stringValue(object.egressId), priority: numberValue(object.priority), enabled: booleanValue(object.enabled), includeKeywordDomains: booleanValue(object.includeKeywordDomains), revision: numberValue(object.revision) }
+  const rawAction = stringValue(object.action)
+  const action: TrafficRuleAction = rawAction === 'direct' || rawAction === 'block' ? rawAction : 'egress'
+  const rawTargetScope = stringValue(object.targetScope)
+  const targetScope: TrafficRuleTargetScope = rawTargetScope === 'internet' ? 'internet' : 'targets'
+  const schedule = parseScheduleValue(object.schedule)
+  const members = Array.isArray(object.members) ? parseRuleMembers(object.members) : undefined
+  const status = stringValue(object.status) || undefined
+  const issues = Array.isArray(object.issues) ? stringArray(object.issues) : undefined
+  return {
+    id: stringValue(object.id),
+    name: stringValue(object.name),
+    action,
+    targetScope,
+    schedule,
+    subject: parseSubject(object.subject),
+    ingress: { interfaceLists: stringArray(ingress.interfaceLists), interfaces: stringArray(ingress.interfaces) },
+    ...(sourceScope ? { sourceScope } : {}),
+    targetListIds: stringArray(object.targetListIds),
+    egressId: stringValue(object.egressId),
+    priority: numberValue(object.priority),
+    enabled: booleanValue(object.enabled),
+    includeKeywordDomains: booleanValue(object.includeKeywordDomains),
+    revision: numberValue(object.revision),
+    ...(members ? { members } : {}),
+    ...(status ? { status } : {}),
+    ...(issues ? { issues } : {}),
+  }
 }
 
 function parseRoutingSourceScope(value: unknown): RoutingSourceScope | undefined {
@@ -512,9 +601,27 @@ function parsePlan(value: unknown): PolicyPlan {
   const groups = Array.isArray(object.executionGroups) ? object.executionGroups.map((raw) => { const group = objectValue(raw); return { id: stringValue(group.id), role: stringValue(group.role), egressID: stringValue(group.egressID ?? group.egressId) || undefined, family: stringValue(group.family) || undefined, operationSeqs: Array.isArray(group.operationSeqs) ? group.operationSeqs.map(numberValue) : [] } }) : []
   const summary: Record<string, number> = {}
   for (const [key, raw] of Object.entries(objectValue(object.summary))) summary[key] = numberValue(raw)
+  const rawCandidates = objectValue(object.internetEgressCandidates)
+  let internetEgressCandidates: PolicyPlan['internetEgressCandidates']
+  for (const [family, list] of Object.entries(rawCandidates)) {
+    if (!Array.isArray(list)) continue
+    const items = list.map((raw) => {
+      const candidate = objectValue(raw)
+      return {
+        interface: stringValue(candidate.interface),
+        type: stringValue(candidate.type),
+        running: booleanValue(candidate.running),
+        reason: stringValue(candidate.reason) || undefined,
+      }
+    }).filter((candidate) => candidate.interface)
+    if (items.length) {
+      if (!internetEgressCandidates) internetEgressCandidates = {}
+      internetEgressCandidates[family] = items
+    }
+  }
   return {
     fastTrack: parseFastTrack(object.fastTrack), planID: stringValue(object.planID ?? object.planId), kind: stringValue(object.kind), lifecycle: stringValue(object.lifecycle), createdAt: stringValue(object.createdAt), expiresAt: stringValue(object.expiresAt) || undefined,
-    desiredRevision: numberValue(object.desiredRevision), domain: stringValue(object.domain) || undefined, accessRevision: numberValue(object.accessRevision) || undefined, actualFingerprint: stringValue(object.actualFingerprint), blockers: Array.isArray(object.blockers) ? object.blockers.map(parsePlanIssue) : [], familyBlockers: Array.isArray(object.familyBlockers) ? object.familyBlockers.map(parsePlanIssue) : [], warnings: Array.isArray(object.warnings) ? object.warnings.map(parsePlanIssue) : [], acknowledgements, keywordImpact, requiresAcknowledgement: booleanValue(object.requiresAcknowledgement), summary, pendingReview: booleanValue(object.pendingReview), operations: Array.isArray(object.operations) ? object.operations.map(parsePlanOperation) : [], targetPromotions: Array.isArray(object.targetPromotions) ? object.targetPromotions.map((raw) => { const promotion = objectValue(raw); return { targetListId: stringValue(promotion.targetListId ?? promotion.targetID), versionId: stringValue(promotion.versionId) } }) : [], executionGroups: groups, planHash: stringValue(object.planHash), state: stringValue(object.state),
+    desiredRevision: numberValue(object.desiredRevision), domain: stringValue(object.domain) || undefined, accessRevision: numberValue(object.accessRevision) || undefined, actualFingerprint: stringValue(object.actualFingerprint), blockers: Array.isArray(object.blockers) ? object.blockers.map(parsePlanIssue) : [], familyBlockers: Array.isArray(object.familyBlockers) ? object.familyBlockers.map(parsePlanIssue) : [], warnings: Array.isArray(object.warnings) ? object.warnings.map(parsePlanIssue) : [], acknowledgements, keywordImpact, requiresAcknowledgement: booleanValue(object.requiresAcknowledgement), summary, pendingReview: booleanValue(object.pendingReview), operations: Array.isArray(object.operations) ? object.operations.map(parsePlanOperation) : [], targetPromotions: Array.isArray(object.targetPromotions) ? object.targetPromotions.map((raw) => { const promotion = objectValue(raw); return { targetListId: stringValue(promotion.targetListId ?? promotion.targetID), versionId: stringValue(promotion.versionId) } }) : [], executionGroups: groups, ...(internetEgressCandidates ? { internetEgressCandidates } : {}), planHash: stringValue(object.planHash), state: stringValue(object.state),
   }
 }
 
@@ -582,8 +689,34 @@ export function fetchPolicySourceSelectors(deviceID: string) { return requestJSO
 export function fetchPolicyDiscoverySnapshot(deviceID: string) { return requestJSON('/api/policy-routing/discovery-snapshot', deviceID, { cache: 'no-store' }, parsePolicyDiscoverySnapshot) }
 export function saveTrafficIngress(deviceID: string, trafficIngress: TrafficIngressScope) { return requestJSON('/api/policy-routing/traffic-ingress', deviceID, jsonInit('PUT', { trafficIngress }), (value) => { const object = objectValue(value); const scope = objectValue(object.trafficIngress ?? value); return { interfaceLists: stringArray(scope.interfaceLists), interfaces: stringArray(scope.interfaces) } }) }
 export function saveEgress(deviceID: string, egress: Egress) { return requestJSON(`/api/policy-routing/egresses${egress.id ? `/${encodeURIComponent(egress.id)}` : ''}`, deviceID, jsonInit(egress.id ? 'PUT' : 'POST', egress), parseEgress) }
-export function generatePolicyPlan(deviceID: string, kind: string, proposal?: PolicyPlanProposal) { return requestJSON('/api/policy-routing/plans', deviceID, jsonInit('POST', { kind, ...(proposal ? { proposal } : {}) }), parsePlanEnvelope) }
+export function generatePolicyPlan(deviceID: string, kind: string, proposal?: PolicyPlanProposal, internetEgresses?: Record<string, string[]>) {
+  return requestJSON('/api/policy-routing/plans', deviceID, jsonInit('POST', { kind, ...(proposal ? { proposal } : {}), ...(internetEgresses ? { internetEgresses } : {}) }), parsePlanEnvelope)
+}
 export function applyPolicyPlan(deviceID: string, planId: string, acknowledgements: string[], planHash?: string) { return requestJSON(`/api/policy-routing/plans/${encodeURIComponent(planId)}/apply`, deviceID, jsonInit('POST', { acknowledgements, ...(planHash ? { planHash } : {}) }), (value) => { const object = objectValue(value); return { jobId: stringValue(object.jobId) || undefined, job: object.job ? { id: stringValue(objectValue(object.job).id) } : undefined } }) }
+
+/** Single-request unified overview for Aurora「流量规则」. */
+export function fetchUnifiedTrafficOverview(deviceID: string, onOverview?: (overview: unknown) => void): Promise<UnifiedTrafficOverview> {
+  return requestJSON('/api/policy-routing/overview', deviceID, { cache: 'no-store' }, (value) => {
+    onOverview?.(value)
+    const object = objectValue(value)
+    const scope = objectValue(object.trafficIngress)
+    const state = objectValue(object.state)
+    return {
+      egresses: (object.egresses as unknown[] ?? []).map(parseEgress),
+      rules: (object.rules as unknown[] ?? []).map(parseRoutingRule),
+      targetLists: (object.targetLists as unknown[] ?? []).map(parseTargetList),
+      terminals: (object.terminals as unknown[] ?? []).map(parseTerminal),
+      trafficIngress: { interfaceLists: stringArray(scope.interfaceLists), interfaces: stringArray(scope.interfaces) },
+      boundary: stringValue(object.boundary),
+      applied: booleanValue(object.applied),
+      state: {
+        desiredRevision: numberValue(state.desiredRevision),
+        appliedRevision: numberValue(state.appliedRevision),
+        applied: typeof state.applied === 'boolean' ? state.applied : booleanValue(object.applied),
+      },
+    }
+  })
+}
 
 /** onOverview receives the raw overview so callers can parse more of it without a second request. */
 export function fetchRoutingContext(deviceID: string, onOverview?: (overview: unknown) => void) {
@@ -595,7 +728,36 @@ export function fetchRoutingContext(deviceID: string, onOverview?: (overview: un
   ]).then(([overview, rules, targetLists, access]) => ({ ...overview, rules, targetLists, terminals: access.terminals }))
 }
 
-export function saveRoutingRule(deviceID: string, rule: RoutingRule, deferApply = false) { return requestJSON(`/api/policy-routing/rules${rule.id ? `/${encodeURIComponent(rule.id)}` : ''}`, deviceID, jsonInit(rule.id ? 'PUT' : 'POST', { ...rule, ...(deferApply ? { deferApply: true } : {}) }), (value) => { const object = objectValue(value); return { rule: object.rule ? parseRoutingRule(object.rule) : parseRoutingRule(value), jobId: stringValue(object.jobId) || undefined, job: object.job ? { id: stringValue(objectValue(object.job).id) } : undefined } }) }
+export function saveRoutingRule(deviceID: string, rule: RoutingRule, deferApply = false, internetEgresses?: Record<string, string[]>) {
+  return requestJSON(
+    `/api/policy-routing/rules${rule.id ? `/${encodeURIComponent(rule.id)}` : ''}`,
+    deviceID,
+    jsonInit(rule.id ? 'PUT' : 'POST', { ...rule, ...(deferApply ? { deferApply: true } : {}), ...(internetEgresses ? { internetEgresses } : {}) }),
+    (value) => {
+      const object = objectValue(value)
+      return {
+        rule: object.rule ? parseRoutingRule(object.rule) : parseRoutingRule(value),
+        jobId: stringValue(object.jobId) || undefined,
+        job: object.job ? { id: stringValue(objectValue(object.job).id) } : undefined,
+      }
+    },
+  )
+}
+export function reorderTrafficRules(deviceID: string, ruleOrder: string[], deferApply = false, internetEgresses?: Record<string, string[]>) {
+  return requestJSON(
+    '/api/policy-routing/rules/reorder',
+    deviceID,
+    jsonInit('POST', { ruleOrder, ...(deferApply ? { deferApply: true } : {}), ...(internetEgresses ? { internetEgresses } : {}) }),
+    (value) => {
+      const object = objectValue(value)
+      return {
+        rules: (object.rules as unknown[] ?? []).map(parseRoutingRule),
+        jobId: stringValue(object.jobId) || undefined,
+        job: object.job ? { id: stringValue(objectValue(object.job).id) } : undefined,
+      }
+    },
+  )
+}
 export function deleteRoutingRule(deviceID: string, id: string, revision: number) { return requestJSON(`/api/policy-routing/rules/${encodeURIComponent(id)}?revision=${revision}`, deviceID, { method: 'DELETE' }, (value) => objectValue(value) as ApplyResult) }
 
 export function loadAccessOverview(deviceID: string) { return requestJSON(`/api/access-control/devices/${encodeURIComponent(deviceID)}`, '', { cache: 'no-store' }, (value) => { const object = objectValue(value); const state = objectValue(object.state); return { device: objectValue(object.device) as AccessOverview['device'], rules: (object.rules as unknown[] ?? []).map(parseRule), terminals: (object.terminals as unknown[] ?? []).map(parseTerminal), targetLists: (object.targetLists as unknown[] ?? []).map(parseTargetList), state: { desiredRevision: numberValue(state.desiredRevision), appliedRevision: numberValue(state.appliedRevision) }, job: object.job ? objectValue(object.job) as AccessOverview['job'] : undefined, boundary: stringValue(object.boundary) } }) }

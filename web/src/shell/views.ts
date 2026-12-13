@@ -1,4 +1,4 @@
-/** All 15 top-level views. State-based switching — no router library. */
+/** Top-level views. State-based switching — no router library. */
 export type View =
   | 'fleet'
   | 'overview'
@@ -11,6 +11,7 @@ export type View =
   | 'resource'
   | 'load'
   | 'target-library'
+  | 'traffic-rules'
   | 'policy-routing'
   | 'access-control'
   | 'recognition'
@@ -29,11 +30,19 @@ export const VIEW_TITLES: Record<View, string> = {
   resource: '资源监控',
   load: '负载历史',
   'target-library': '目标库',
-  'policy-routing': '策略路由',
-  'access-control': '访问控制',
+  'traffic-rules': '流量规则',
+  'policy-routing': '流量规则',
+  'access-control': '流量规则',
   recognition: '识别设置',
   containers: '容器管理',
   settings: '面板设置',
+}
+
+/** Legacy view IDs redirected to unified 「流量规则」. */
+export const LEGACY_REDIRECT_VIEWS: ReadonlySet<View> = new Set(['policy-routing', 'access-control'])
+
+export function canonicalView(view: View): View {
+  return LEGACY_REDIRECT_VIEWS.has(view) ? 'traffic-rules' : view
 }
 
 /** Top-level pill nav (§6): direct entries + two grouped flyout menus. */
@@ -50,7 +59,7 @@ export const NAV_GROUPS: Array<{ key: NavGroup; label: string; items: View[] }> 
   {
     key: 'host',
     label: '主机设置',
-    items: ['policy-routing', 'containers', 'access-control', 'recognition'],
+    items: ['traffic-rules', 'containers', 'recognition'],
   },
 ]
 
@@ -65,15 +74,15 @@ export const NAV_ITEM_META: Partial<Record<View, { icon: string; desc: string }>
   resource: { icon: '✚', desc: 'CPU、内存、硬件与 IRQ' },
   load: { icon: '⧗', desc: '多时间窗的系统负载曲线' },
   'target-library': { icon: '◎', desc: '域名 / IP 列表，供规则引用' },
-  'policy-routing': { icon: '⑂', desc: '让指定流量走指定出口线路' },
-  'access-control': { icon: '⊘', desc: '断网时段与目标屏蔽' },
+  'traffic-rules': { icon: '⑂', desc: '分流出口、直连放行与访问阻断' },
   containers: { icon: '▣', desc: '容器状态、镜像与单页配置' },
   recognition: { icon: '✦', desc: '应用识别与 MosDNS 数据源' },
 }
 
 /** Group that contains a view, if any (drives parent-pill active state). */
 export function navGroupOf(view: View): NavGroup | null {
-  for (const group of NAV_GROUPS) if (group.items.includes(view)) return group.key
+  const normalized = canonicalView(view)
+  for (const group of NAV_GROUPS) if (group.items.includes(normalized)) return group.key
   return null
 }
 
@@ -89,6 +98,7 @@ export const DEVICE_SCOPED_VIEWS: ReadonlySet<View> = new Set([
   'resource',
   'load',
   'target-library',
+  'traffic-rules',
   'policy-routing',
   'access-control',
   'recognition',
@@ -118,9 +128,10 @@ const ALL_VIEWS = Object.keys(VIEW_TITLES) as View[]
  */
 export function viewFromHash(hash: string): View | null {
   const head = hash.replace(/^#\/?/, '').split('/')[0]
-  return (ALL_VIEWS as string[]).includes(head) ? (head as View) : null
+  if (!(ALL_VIEWS as string[]).includes(head)) return null
+  return canonicalView(head as View)
 }
 
 export function hashForView(view: View): string {
-  return `#/${view}`
+  return `#/${canonicalView(view)}`
 }
