@@ -1322,25 +1322,33 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 			continue
 		}
 		if unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier); unified || hasAuto {
-			plan, err := m.GeneratePlanWithOptions(ctx, deviceID, "routing-terminal-refresh", PlanOptions{Domain: PolicyDomainRouting})
-			if err != nil {
-				if m.logger != nil {
-					m.logger.Printf("policyv2 reconcile unified terminals device %s plan failed: %v", deviceID, err)
+			if hasAuto {
+				deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
+				if stateErr != nil {
+					if m.logger != nil {
+						m.logger.Printf("policyv2 reconcile unified terminals device %s state failed: %v", deviceID, stateErr)
+					}
+					errs = append(errs, fmt.Errorf("device %s: %w", deviceID, stateErr))
+				} else if deviceState.Applied() {
+					// Only auto-reconcile terminal IP drift when the user's
+					// current desired revision is already applied on RouterOS.
+					// Unapplied migrations or draft edits must wait for explicit
+					// user review and apply.
+					plan, err := m.GeneratePlanWithOptions(ctx, deviceID, "routing-terminal-refresh", PlanOptions{Domain: PolicyDomainRouting})
+					if err != nil {
+						if m.logger != nil {
+							m.logger.Printf("policyv2 reconcile unified terminals device %s plan failed: %v", deviceID, err)
+						}
+						errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+					} else if len(plan.Plan.Blockers) == 0 && !plan.Plan.RequiresAcknowledgement && (len(plan.Plan.Operations) > 0 || plan.Plan.AccessResolutionCount > 0) {
+						if _, err := m.ApplyPlan(ctx, deviceID, plan.PlanID); err != nil && !errors.Is(err, ErrDeviceBusy) {
+							if m.logger != nil {
+								m.logger.Printf("policyv2 reconcile unified terminals device %s apply failed: %v", deviceID, err)
+							}
+							errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+						}
+					}
 				}
-				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
-				continue
-			}
-			if len(plan.Plan.Blockers) > 0 || plan.Plan.RequiresAcknowledgement {
-				continue
-			}
-			if len(plan.Plan.Operations) == 0 && plan.Plan.AccessResolutionCount == 0 {
-				continue
-			}
-			if _, err := m.ApplyPlan(ctx, deviceID, plan.PlanID); err != nil && !errors.Is(err, ErrDeviceBusy) {
-				if m.logger != nil {
-					m.logger.Printf("policyv2 reconcile unified terminals device %s apply failed: %v", deviceID, err)
-				}
-				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
 			}
 			if unified {
 				continue
@@ -1405,6 +1413,12 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		if applier == nil || applier.Refresh == nil {
 			continue
 		}
+		skipUnappliedUnifiedRouting := false
+		if isUnifiedTrafficRulesRepo(ctx, applier.Repo) {
+			if deviceState, stateErr := applier.Repo.GetDeviceState(ctx); stateErr != nil || !deviceState.Applied() {
+				skipUnappliedUnifiedRouting = true
+			}
+		}
 		sources, err := applier.Repo.ListSources(ctx, "")
 		if err != nil {
 			if m.logger != nil {
@@ -1455,6 +1469,9 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 					needRoutingApply = true
 				}
 			}
+		}
+		if skipUnappliedUnifiedRouting {
+			needRoutingApply = false
 		}
 		if len(changedTargetIDs) > 0 && (needRoutingApply || needAccessApply) {
 			if _, err := m.GenerateAndApplyTargetDomains(ctx, applier.Repo.DeviceID(), "source-refresh", changedTargetIDs, TargetConsumerDomains{Routing: needRoutingApply, Access: needAccessApply}); err != nil {

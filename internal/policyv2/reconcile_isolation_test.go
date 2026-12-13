@@ -11,16 +11,20 @@ import (
 
 	"rosboard/internal/accesscontrol"
 	"rosboard/internal/routeros"
+	"rosboard/internal/subject"
 )
 
 type isolationPolicyRepo struct {
 	Repository
 	deviceID        string
+	state           *DeviceState
 	sources         []Source
 	listSourcesErr  error
 	saveRefreshErr  error
 	savedSourceIDs  []string
 	listEgressesErr error
+	unifiedMigrated bool
+	routingRules    []RoutingRule
 }
 
 func (r *isolationPolicyRepo) DeviceID() string { return r.deviceID }
@@ -30,7 +34,37 @@ func (r *isolationPolicyRepo) ManagerInstanceID(context.Context) (string, error)
 }
 
 func (r *isolationPolicyRepo) GetDeviceState(context.Context) (DeviceState, error) {
+	if r.state != nil {
+		return *r.state, nil
+	}
 	return DeviceState{DeviceID: r.deviceID, DesiredRevision: 1, AppliedRevision: 1}, nil
+}
+
+func (r *isolationPolicyRepo) EnsureRoutingRulesMigrated(context.Context) error { return nil }
+func (r *isolationPolicyRepo) EnsureUnifiedTrafficRulesMigrated(context.Context) error {
+	return nil
+}
+func (r *isolationPolicyRepo) UnifiedTrafficRulesMigrated(context.Context) (bool, error) {
+	return r.unifiedMigrated, nil
+}
+func (r *isolationPolicyRepo) RoutingAuthority(context.Context) (string, error) {
+	if r.unifiedMigrated || len(r.routingRules) > 0 {
+		return RoutingRuleAuthorityV1, nil
+	}
+	return "", nil
+}
+func (r *isolationPolicyRepo) ListRoutingRules(context.Context) ([]RoutingRule, error) {
+	return r.routingRules, nil
+}
+func (r *isolationPolicyRepo) GetRoutingRule(context.Context, string) (RoutingRule, error) {
+	return RoutingRule{}, ErrRoutingRuleNotFound
+}
+func (r *isolationPolicyRepo) SaveRoutingRule(context.Context, RoutingRule) (RoutingRule, error) {
+	return RoutingRule{}, nil
+}
+func (r *isolationPolicyRepo) DeleteRoutingRule(context.Context, string) error { return nil }
+func (r *isolationPolicyRepo) ReorderRoutingRules(context.Context, []string) ([]RoutingRule, error) {
+	return nil, nil
 }
 
 func (r *isolationPolicyRepo) ListEgresses(context.Context) ([]Egress, error) {
@@ -199,5 +233,99 @@ func TestRefreshDueIsolatesPerDeviceErrors(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "dev-1") {
 		t.Fatalf("expected dev-1 error to be logged, got %q", logBuf.String())
+	}
+}
+
+func TestReconcileAccessSkipsUnappliedUnifiedChanges(t *testing.T) {
+	manager := NewManager(nil)
+	mutation := &isolationMutation{}
+	accessRepo := &isolationAccessRepo{state: accesscontrol.State{DesiredRevision: 1, AppliedRevision: 1}}
+	repo := &isolationPolicyRepo{
+		deviceID:        "dev-unapplied",
+		unifiedMigrated: true,
+		state:           &DeviceState{DeviceID: "dev-unapplied", DesiredRevision: 88, AppliedRevision: 87},
+		routingRules: []RoutingRule{
+			{
+				ID:          "access-migrated:tv",
+				Name:        "TV",
+				Action:      RuleActionBlock,
+				TargetScope: RuleTargetScopeInternet,
+				Enabled:     true,
+				Subject: Subject{
+					Mode:    SubjectModeSelected,
+					Members: []subject.Member{{TerminalID: "mac:94:B3:F7:EF:34:C5", Binding: accesscontrol.BindingAuto}},
+				},
+			},
+		},
+	}
+	if err := manager.RegisterApplier("dev-unapplied", &Applier{
+		Reader:   &isolationReader{},
+		Mutation: mutation,
+		Repo:     repo,
+		Access:   accessRepo,
+	}); err != nil {
+		t.Fatalf("register dev-unapplied: %v", err)
+	}
+
+	if err := manager.ReconcileAccess(context.Background()); err != nil {
+		t.Fatalf("ReconcileAccess returned error: %v", err)
+	}
+	if mutation.listCalls != 0 {
+		t.Fatalf("expected zero RouterOS calls while unified changes are unapplied, got listCalls=%d", mutation.listCalls)
+	}
+	if accessRepo.stateCalls != 0 {
+		t.Fatalf("expected unified device to skip legacy access reconcile, got stateCalls=%d", accessRepo.stateCalls)
+	}
+}
+
+func TestRefreshDueSkipsAutoApplyWhenRoutingUnapplied(t *testing.T) {
+	manager := NewManager(nil)
+	now := time.Now().UTC()
+	mutation := &isolationMutation{}
+	repo := &isolationPolicyRepo{
+		deviceID:        "dev-unapplied-refresh",
+		unifiedMigrated: true,
+		state:           &DeviceState{DeviceID: "dev-unapplied-refresh", DesiredRevision: 88, AppliedRevision: 87},
+		routingRules: []RoutingRule{
+			{
+				ID:            "rule-1",
+				Name:          "allow-list",
+				Action:        RuleActionDirect,
+				TargetScope:   RuleTargetScopeTargets,
+				TargetListIDs: []string{"src-1"},
+				Enabled:       true,
+			},
+		},
+		sources: []Source{
+			{
+				ID:        "src-1",
+				Name:      "List 1",
+				Type:      TargetSourceTypeURL,
+				Schedule:  "24h",
+				NextRunAt: now.Add(-time.Minute),
+			},
+		},
+	}
+	if err := manager.RegisterApplier("dev-unapplied-refresh", &Applier{
+		Reader:   &isolationReader{},
+		Mutation: mutation,
+		Repo:     repo,
+		Refresh: func(_ context.Context, source Source) (SourceRefresh, error) {
+			return SourceRefresh{
+				Version: &SourceVersion{ID: "ver-1", SourceID: source.ID, State: "pending", CreatedAt: now},
+			}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register dev-unapplied-refresh: %v", err)
+	}
+
+	if err := manager.RefreshDue(context.Background(), now); err != nil {
+		t.Fatalf("RefreshDue returned error: %v", err)
+	}
+	if len(repo.savedSourceIDs) != 1 || repo.savedSourceIDs[0] != "src-1" {
+		t.Fatalf("expected pending source version to still be saved, got %v", repo.savedSourceIDs)
+	}
+	if mutation.listCalls != 0 {
+		t.Fatalf("expected zero RouterOS calls when routing has unapplied changes, got listCalls=%d", mutation.listCalls)
 	}
 }
