@@ -74,7 +74,19 @@ func fastTrackConsumers(ctx context.Context, repo Repository) (int, error) {
 		return 0, nil
 	}
 	rules, err := r.ListRoutingRules(ctx)
-	return len(rules), err // Disabled rules still hold compatibility.
+	if err != nil {
+		return 0, err
+	}
+	consumers := 0
+	for _, rule := range rules {
+		// Egress rules and scheduled block rules (which emit rb_nf_* mangle
+		// marks) require FastTrack exclusion; pure direct or all-day block
+		// rules do not set connection marks.
+		if rule.UsesEgress() || (rule.IsBlock() && rule.IsScheduled()) {
+			consumers++
+		}
+	}
+	return consumers, nil
 }
 
 func inspectFastTrack(ctx context.Context, applier *Applier, repo Repository, desired []DesiredObject) (*FastTrackReport, error) {

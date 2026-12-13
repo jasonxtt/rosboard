@@ -19,15 +19,25 @@ const (
 	RoutingRuleAuthorityKey = "routing_rules_authoritative"
 	RoutingRuleAuthorityV1  = "v1"
 
+	UnifiedTrafficRulesMigrationKey = "traffic_rules_unified"
+	UnifiedTrafficRulesMigrationV1  = "v1"
+
+	RuleActionEgress = "egress"
+	RuleActionDirect = "direct"
+	RuleActionBlock  = "block"
+
+	RuleTargetScopeTargets  = "targets"
+	RuleTargetScopeInternet = "internet"
+
 	SubjectModeAll      = subject.ModeAll
 	SubjectModeSelected = subject.ModeSelected
 	SubjectModeExcluded = subject.ModeExcluded
 )
 
 var (
-	ErrRoutingRuleNotFound            = errors.New("策略路由规则不存在")
-	ErrRoutingRuleInUse               = errors.New("策略路由规则仍被引用")
-	ErrRoutingExcludedRequiresIngress = errors.New("排除来源的策略路由规则需要有效的流量入口")
+	ErrRoutingRuleNotFound            = errors.New("流量规则不存在")
+	ErrRoutingRuleInUse               = errors.New("流量规则仍被引用")
+	ErrRoutingExcludedRequiresIngress = errors.New("排除来源的规则需要有效的流量入口")
 )
 
 // Subject is the shared client-subject core. RoutingRule and AccessRule keep
@@ -35,22 +45,71 @@ var (
 type Subject = subject.Subject
 type SubjectMember = subject.Member
 
-// RoutingRule is the authoritative policy-routing relation between a subject,
-// reusable target lists and one Egress.
+// RoutingRule is the authoritative unified traffic rule relating a source,
+// target scope (target lists or whole internet), optional weekly schedule,
+// priority, and action (egress, direct, or block).
 type RoutingRule struct {
-	ID                    string              `json:"id"`
-	Name                  string              `json:"name"`
-	Subject               Subject             `json:"subject"`
-	Ingress               TrafficIngressScope `json:"ingress"`
-	SourceScope           *RoutingSourceScope `json:"sourceScope,omitempty"`
-	TargetListIDs         []string            `json:"targetListIds"`
-	EgressID              string              `json:"egressId"`
-	Priority              int                 `json:"priority"`
-	Enabled               bool                `json:"enabled"`
-	IncludeKeywordDomains bool                `json:"includeKeywordDomains"`
-	Revision              int64               `json:"revision"`
-	CreatedAt             time.Time           `json:"-"`
-	UpdatedAt             time.Time           `json:"-"`
+	ID                    string                       `json:"id"`
+	Name                  string                       `json:"name"`
+	Action                string                       `json:"action"`
+	Subject               Subject                      `json:"subject"`
+	Ingress               TrafficIngressScope          `json:"ingress"`
+	SourceScope           *RoutingSourceScope          `json:"sourceScope,omitempty"`
+	TargetScope           string                       `json:"targetScope"`
+	TargetListIDs         []string                     `json:"targetListIds"`
+	EgressID              string                       `json:"egressId"`
+	Schedule              accesscontrol.AccessSchedule `json:"schedule"`
+	Priority              int                          `json:"priority"`
+	Enabled               bool                         `json:"enabled"`
+	IncludeKeywordDomains bool                         `json:"includeKeywordDomains"`
+	Revision              int64                        `json:"revision"`
+	CreatedAt             time.Time                    `json:"-"`
+	UpdatedAt             time.Time                    `json:"-"`
+}
+
+func (rule RoutingRule) EffectiveAction() string {
+	switch strings.ToLower(strings.TrimSpace(rule.Action)) {
+	case "", RuleActionEgress:
+		return RuleActionEgress
+	case RuleActionDirect:
+		return RuleActionDirect
+	case RuleActionBlock:
+		return RuleActionBlock
+	default:
+		return strings.ToLower(strings.TrimSpace(rule.Action))
+	}
+}
+
+func (rule RoutingRule) EffectiveTargetScope() string {
+	switch strings.ToLower(strings.TrimSpace(rule.TargetScope)) {
+	case "", RuleTargetScopeTargets:
+		return RuleTargetScopeTargets
+	case RuleTargetScopeInternet:
+		return RuleTargetScopeInternet
+	default:
+		return strings.ToLower(strings.TrimSpace(rule.TargetScope))
+	}
+}
+
+func (rule RoutingRule) UsesEgress() bool {
+	return rule.EffectiveAction() == RuleActionEgress
+}
+
+func (rule RoutingRule) IsDirect() bool {
+	return rule.EffectiveAction() == RuleActionDirect
+}
+
+func (rule RoutingRule) IsBlock() bool {
+	return rule.EffectiveAction() == RuleActionBlock
+}
+
+func (rule RoutingRule) IsInternetTarget() bool {
+	return rule.EffectiveTargetScope() == RuleTargetScopeInternet
+}
+
+func (rule RoutingRule) IsScheduled() bool {
+	normalized, err := accesscontrol.NormalizeSchedule(rule.Schedule)
+	return err == nil && normalized.Mode == accesscontrol.ScheduleModeWeekly && len(normalized.Windows) > 0
 }
 
 // RoutingRuleRepository is optional on the legacy Repository interface so
@@ -64,18 +123,50 @@ type RoutingRuleRepository interface {
 	DeleteRoutingRule(context.Context, string, int64) error
 }
 
+// RoutingRuleReorderRepository persists an atomic full-list priority reorder.
+type RoutingRuleReorderRepository interface {
+	ReorderRoutingRules(context.Context, []string) ([]RoutingRule, error)
+}
+
+// RoutingRuleResolutionRepository persists confirmed auto-follow member IP
+// resolutions for unified traffic rules after RouterOS verification succeeds.
+type RoutingRuleResolutionRepository interface {
+	SaveRoutingRuleMemberResolutions(context.Context, []accesscontrol.MemberResolution) error
+}
+
+// UnifiedTrafficRulesMigrator exposes the one-time legacy access-control
+// migration into the unified routing-rules authority.
+type UnifiedTrafficRulesMigrator interface {
+	EnsureUnifiedTrafficRulesMigrated(context.Context) error
+	UnifiedTrafficRulesMigrated(context.Context) (bool, error)
+}
+
 func NormalizeRoutingRule(rule RoutingRule) (RoutingRule, error) {
 	rule.ID = strings.TrimSpace(rule.ID)
 	rule.Name = strings.TrimSpace(rule.Name)
+	rule.Action = rule.EffectiveAction()
+	rule.TargetScope = rule.EffectiveTargetScope()
 	rule.EgressID = strings.TrimSpace(rule.EgressID)
 	if rule.ID == "" {
-		return RoutingRule{}, errors.New("策略路由规则缺少 ID")
+		return RoutingRule{}, errors.New("规则缺少 ID")
 	}
 	if rule.Name == "" {
-		return RoutingRule{}, errors.New("策略路由规则名称不能为空")
+		return RoutingRule{}, errors.New("规则名称不能为空")
 	}
-	if rule.EgressID == "" {
-		return RoutingRule{}, errors.New("策略路由规则缺少出口")
+	switch rule.Action {
+	case RuleActionEgress:
+		if rule.EgressID == "" {
+			return RoutingRule{}, errors.New("指定出口规则缺少出口")
+		}
+	case RuleActionDirect, RuleActionBlock:
+		rule.EgressID = ""
+	default:
+		return RoutingRule{}, fmt.Errorf("不支持的规则动作 %q（仅支持 egress、direct 或 block）", rule.Action)
+	}
+	var err error
+	rule.Schedule, err = accesscontrol.NormalizeSchedule(rule.Schedule)
+	if err != nil {
+		return RoutingRule{}, err
 	}
 	seen := make(map[string]bool, len(rule.TargetListIDs))
 	targets := make([]string, 0, len(rule.TargetListIDs))
@@ -88,11 +179,21 @@ func NormalizeRoutingRule(rule RoutingRule) (RoutingRule, error) {
 		targets = append(targets, targetID)
 	}
 	sort.Strings(targets)
-	if len(targets) == 0 {
-		return RoutingRule{}, errors.New("策略路由规则至少需要一个目标列表")
+	switch rule.TargetScope {
+	case RuleTargetScopeInternet:
+		if len(targets) != 0 {
+			return RoutingRule{}, errors.New("「整个互联网」规则不能引用目标列表")
+		}
+		rule.TargetListIDs = []string{}
+		rule.IncludeKeywordDomains = false
+	case RuleTargetScopeTargets:
+		if len(targets) == 0 {
+			return RoutingRule{}, errors.New("目标列表规则至少需要一个目标列表")
+		}
+		rule.TargetListIDs = targets
+	default:
+		return RoutingRule{}, fmt.Errorf("不支持的目标范围 %q（仅支持 targets 或 internet）", rule.TargetScope)
 	}
-	rule.TargetListIDs = targets
-	var err error
 	if rule.SourceScope != nil {
 		normalizedScope, scopeErr := NormalizeRoutingSourceScope(rule.SourceScope)
 		if scopeErr != nil {
@@ -163,11 +264,19 @@ type RoutingRuleConflict struct {
 	Unknown bool   `json:"indeterminate"`
 }
 
-// RoutingRuleConflicts reports only enabled rules whose subject and IP-target
-// projections overlap while their Egresses differ. Domain-content overlap is
-// deliberately excluded: RouterOS DNS Static is device-global and its overlap
-// is resolved deterministically by rule Priority through
-// DomainProjectionResolutions, never by this logical-conflict check.
+func routingRuleActionSignature(rule RoutingRule) string {
+	action := rule.EffectiveAction()
+	if action == RuleActionEgress {
+		return action + ":" + strings.TrimSpace(rule.EgressID)
+	}
+	return action
+}
+
+// RoutingRuleConflicts reports enabled rules with EQUAL priority whose source
+// and IP/internet target projections overlap while their actions/egresses
+// differ. Rules with distinct priorities resolve deterministically top-to-bottom
+// (first match wins in both mangle and filter guard chains), just like an
+// ordered traffic-rule table.
 func RoutingRuleConflicts(rules []RoutingRule, targets map[string][]SourceRule, kinds map[string]string) []RoutingRuleConflict {
 	ordered := append([]RoutingRule{}, rules...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -184,7 +293,11 @@ func RoutingRuleConflicts(rules []RoutingRule, targets map[string][]SourceRule, 
 		}
 		for rightIndex := leftIndex + 1; rightIndex < len(ordered); rightIndex++ {
 			right := ordered[rightIndex]
-			if !right.Enabled || left.EgressID == right.EgressID {
+			if !right.Enabled || routingRuleActionSignature(left) == routingRuleActionSignature(right) {
+				continue
+			}
+			// Distinct priorities have an explicit top-to-bottom evaluation order.
+			if left.Priority != right.Priority {
 				continue
 			}
 			sourceOverlap, indeterminate := routingSourcesOverlap(left, right)
@@ -192,16 +305,33 @@ func RoutingRuleConflicts(rules []RoutingRule, targets map[string][]SourceRule, 
 				if !indeterminate {
 					continue
 				}
-				// An unresolved subject is a warning, not a guessed logical
-				// conflict. Keep it available through the explicit warning helper.
 				continue
 			}
-			if targetOverlap, targetKind := routingTargetsOverlap(left.TargetListIDs, right.TargetListIDs, targets, kinds); targetOverlap {
-				result = append(result, RoutingRuleConflict{RuleAID: left.ID, RuleBID: right.ID, EgressA: left.EgressID, EgressB: right.EgressID, Kind: targetKind, Reason: fmt.Sprintf("策略「%s」与策略「%s」的来源和目标存在重叠，但使用不同的出口", displayName(left.Name, left.ID), displayName(right.Name, right.ID))})
+			if targetOverlap, targetKind := routingRuleTargetsOverlap(left, right, targets, kinds); targetOverlap {
+				result = append(result, RoutingRuleConflict{RuleAID: left.ID, RuleBID: right.ID, EgressA: left.EgressID, EgressB: right.EgressID, Kind: targetKind, Reason: fmt.Sprintf("规则「%s」与规则「%s」的优先级相同（%d）且来源和目标存在重叠，但动作/出口不同；请调整规则先后顺序", displayName(left.Name, left.ID), displayName(right.Name, right.ID), left.Priority)})
 			}
 		}
 	}
 	return result
+}
+
+func routingRuleTargetsOverlap(left, right RoutingRule, targets map[string][]SourceRule, kinds map[string]string) (bool, string) {
+	if left.IsInternetTarget() && right.IsInternetTarget() {
+		return true, RuleTargetScopeInternet
+	}
+	if left.IsInternetTarget() || right.IsInternetTarget() {
+		other := right
+		if right.IsInternetTarget() {
+			other = left
+		}
+		for _, targetID := range other.TargetListIDs {
+			if kinds[targetID] != KindDomain {
+				return true, firstNonEmptyString(kinds[targetID], RuleTargetScopeInternet)
+			}
+		}
+		return false, ""
+	}
+	return routingTargetsOverlap(left.TargetListIDs, right.TargetListIDs, targets, kinds)
 }
 
 // RoutingRuleSubjectWarnings identifies selected-subject pairs for which the
@@ -217,16 +347,19 @@ func RoutingRuleSubjectWarnings(rules []RoutingRule) []RoutingRuleConflict {
 		}
 		for rightIndex := leftIndex + 1; rightIndex < len(ordered); rightIndex++ {
 			right := ordered[rightIndex]
-			if !right.Enabled || left.EgressID == right.EgressID {
+			if !right.Enabled || routingRuleActionSignature(left) == routingRuleActionSignature(right) {
+				continue
+			}
+			if left.Priority != right.Priority {
 				continue
 			}
 			overlap, indeterminate := routingSourcesOverlap(left, right)
 			if indeterminate && !overlap {
 				kind := "subject"
-				reason := fmt.Sprintf("策略「%s」与策略「%s」的终端地址证据不足，无法确定来源是否重叠", displayName(left.Name, left.ID), displayName(right.Name, right.ID))
+				reason := fmt.Sprintf("规则「%s」与规则「%s」的终端地址证据不足，无法确定来源是否重叠", displayName(left.Name, left.ID), displayName(right.Name, right.ID))
 				if routingSourceUsesInterfaceMatcher(left) || routingSourceUsesInterfaceMatcher(right) {
 					kind = "source"
-					reason = fmt.Sprintf("策略「%s」与策略「%s」的来源接口与地址/列表成员关系是否重叠，无法从策略数据证明", displayName(left.Name, left.ID), displayName(right.Name, right.ID))
+					reason = fmt.Sprintf("规则「%s」与规则「%s」的来源接口与地址/列表成员关系是否重叠，无法从规则数据证明", displayName(left.Name, left.ID), displayName(right.Name, right.ID))
 				}
 				result = append(result, RoutingRuleConflict{RuleAID: left.ID, RuleBID: right.ID, EgressA: left.EgressID, EgressB: right.EgressID, Kind: kind, Unknown: true, Reason: reason})
 			}
@@ -697,25 +830,54 @@ func routingDomainProjections(rules []RoutingRule, targets map[string][]SourceRu
 		}
 		return ordered[i].ID < ordered[j].ID
 	})
-	byKey := make(map[string]*routingDomainProjection)
+	// Determine whether each domain target is already owned by an active egress
+	// rule; block/direct rules reuse that egress's clean DNS projection instead
+	// of competing with it.
+	targetHasActiveEgress := make(map[string]bool)
 	for _, rule := range ordered {
-		egress, egressKnown := egresses[rule.EgressID]
-		if egressKnown && egress.PendingDeletion {
+		if !rule.Enabled || !rule.UsesEgress() || rule.IsInternetTarget() {
 			continue
 		}
-		// A projection on a missing or disabled Egress materializes no live
-		// DNS Static (`disabled=yes` at most), so its rules are consumers for
-		// ordering only and never arbitration participants.
-		activeConsumer := rule.Enabled && egressKnown && egress.Enabled
+		egress, egressKnown := egresses[rule.EgressID]
+		if egressKnown && !egress.PendingDeletion && egress.Enabled {
+			for _, targetID := range sortedUniqueProjectionIDs(rule.TargetListIDs) {
+				if kinds[targetID] == "" || kinds[targetID] == KindDomain {
+					targetHasActiveEgress[targetID] = true
+				}
+			}
+		}
+	}
+	byKey := make(map[string]*routingDomainProjection)
+	for _, rule := range ordered {
+		if rule.IsInternetTarget() {
+			continue
+		}
+		egressID := rule.EgressID
+		activeConsumer := false
+		if rule.UsesEgress() {
+			egress, egressKnown := egresses[rule.EgressID]
+			if egressKnown && egress.PendingDeletion {
+				continue
+			}
+			activeConsumer = rule.Enabled && egressKnown && egress.Enabled
+		} else {
+			egressID = sharedTargetOwnerEgressID
+			activeConsumer = rule.Enabled
+		}
 		for _, targetID := range sortedUniqueProjectionIDs(rule.TargetListIDs) {
 			if kinds[targetID] != "" && kinds[targetID] != KindDomain {
 				continue
 			}
-			key := rule.EgressID + "\x00" + targetID
+			if !rule.UsesEgress() && targetHasActiveEgress[targetID] {
+				// Block/direct rules share the egress DNS projection for this
+				// target list; they never create a competing DNS Static entry.
+				continue
+			}
+			key := egressID + "\x00" + targetID
 			projection := byKey[key]
 			if projection == nil {
 				projection = &routingDomainProjection{
-					egressID: rule.EgressID, targetID: targetID,
+					egressID: egressID, targetID: targetID,
 					priority: projectionPriorityUnset, consumerRuleIDs: map[string]bool{}, activeConsumers: map[string]bool{},
 					rules: domainDomainRules(targets[targetID]),
 				}
@@ -726,9 +888,6 @@ func routingDomainProjections(rules []RoutingRule, targets map[string][]SourceRu
 				continue
 			}
 			projection.activeConsumers[rule.ID] = true
-			// Rules are visited in ascending Priority order, so the first active
-			// consumer is the winning (highest-priority) attribution and the
-			// minimum is the effective DNS projection priority.
 			if projection.ruleID == "" || rule.Priority < projection.priority {
 				projection.ruleID, projection.ruleName, projection.priority = rule.ID, rule.Name, rule.Priority
 			}
@@ -737,10 +896,12 @@ func routingDomainProjections(rules []RoutingRule, targets map[string][]SourceRu
 	result := make([]routingDomainProjection, 0, len(byKey))
 	for _, projection := range byKey {
 		if projection.priority == projectionPriorityUnset {
-			// No active consumer: fall back to the highest priority among the
-			// inactive consumers for deterministic ordering only.
 			for _, rule := range ordered {
-				if rule.EgressID != projection.egressID || !projection.consumerRuleIDs[rule.ID] {
+				ruleEgress := rule.EgressID
+				if !rule.UsesEgress() {
+					ruleEgress = sharedTargetOwnerEgressID
+				}
+				if ruleEgress != projection.egressID || !projection.consumerRuleIDs[rule.ID] {
 					continue
 				}
 				if rule.Priority < projection.priority {

@@ -382,7 +382,7 @@ func cleanupMenuOrder(menu string) int {
 	switch menu {
 	case string(routeros.MenuInterfaceListMember):
 		return 1
-	case string(routeros.MenuInterfaceList):
+	case string(routeros.MenuInterfaceList), string(routeros.MenuIPDNSForwarders), string(routeros.MenuRoutingTable):
 		return 3
 	default:
 		return 2
@@ -493,13 +493,13 @@ func desiredOrderMoves(desired []DesiredObject, actual []ActualObject) []PlanOpe
 		if object.Ownership == "foreign" || object.Ownership == "ambiguous" {
 			continue
 		}
-		if movablePolicyMenus[object.Menu] && movableDNSStatic(object.Menu, object.LogicalID) && !isAccessFilterFields(object.Menu, object.Fields) {
+		if movablePolicyMenus[object.Menu] && movableDNSStatic(object.Menu, object.LogicalID) && !isAccessFilterFields(object.Menu, object.Fields) && !isTopPriorityFilterLogicalID(object.LogicalID) {
 			actualByMenu[object.Menu] = append(actualByMenu[object.Menu], object)
 		}
 	}
 	desiredByMenu := make(map[string][]DesiredObject)
 	for _, object := range desired {
-		if movablePolicyMenus[object.Menu] && movableDNSStatic(object.Menu, object.LogicalID) && !isAccessFilterFields(object.Menu, object.Fields) {
+		if movablePolicyMenus[object.Menu] && movableDNSStatic(object.Menu, object.LogicalID) && !isAccessFilterFields(object.Menu, object.Fields) && !isTopPriorityRoutingFilter(object) {
 			desiredByMenu[object.Menu] = append(desiredByMenu[object.Menu], object)
 		}
 	}
@@ -564,7 +564,18 @@ func isAccessJumpFields(menu string, fields map[string]string) bool {
 	return isAccessFilterFields(menu, fields) && fields["action"] == "jump"
 }
 
+func isTopPriorityFilterLogicalID(logicalID string) bool {
+	return strings.HasPrefix(logicalID, "routing-rule-block:") ||
+		strings.HasPrefix(logicalID, "routing-router-block:") ||
+		strings.HasPrefix(logicalID, "traffic-guard:jump:")
+}
+
 func isAccessFilterFields(menu string, fields map[string]string) bool {
+	if strings.HasPrefix(strings.TrimSpace(fields["jump-target"]), "rb_tfg_") ||
+		strings.HasPrefix(strings.TrimSpace(fields["chain"]), "rb_tfg_") ||
+		strings.HasPrefix(strings.TrimSpace(fields["chain"]), "rb_tfd_") {
+		return false
+	}
 	return (menu == string(routeros.MenuIPFirewallFilter) || menu == string(routeros.MenuIPv6FirewallFilter)) &&
 		fields["chain"] == "forward" && accesscontrol.IsManagedComment(fields["comment"]) &&
 		(fields["action"] == "jump" || strings.Contains(fields["comment"], "访问控制") || strings.Contains(fields["comment"], "访问规则"))

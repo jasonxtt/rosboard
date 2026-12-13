@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"rosboard/internal/accesscontrol"
 	"rosboard/internal/iprange"
 	"rosboard/internal/subject"
 )
@@ -103,10 +104,19 @@ func NormalizeRoutingSourceScope(value *RoutingSourceScope) (*RoutingSourceScope
 	}
 	normalized := &RoutingSourceScope{Kind: RoutingSourceKind(strings.ToLower(strings.TrimSpace(string(value.Kind)))), Name: strings.TrimSpace(value.Name)}
 	switch normalized.Kind {
-	case RoutingSourceDevice, RoutingSourceIP, RoutingSourceAll:
+	case RoutingSourceDevice, RoutingSourceIP:
 		if normalized.Name != "" || len(value.Interfaces) != 0 || len(value.InterfaceLists) != 0 || len(value.ExcludePrefixes) != 0 {
 			return nil, fmt.Errorf("%w：%s 来源不能包含接口选择器或排除地址", ErrRoutingSourceScopeInvalid, normalized.Kind)
 		}
+	case RoutingSourceAll:
+		if normalized.Name != "" || len(value.Interfaces) != 0 || len(value.InterfaceLists) != 0 {
+			return nil, fmt.Errorf("%w：%s 来源不能包含接口选择器", ErrRoutingSourceScopeInvalid, normalized.Kind)
+		}
+		exclusions, err := normalizeRoutingSourceExclusions(value.ExcludePrefixes)
+		if err != nil {
+			return nil, err
+		}
+		normalized.ExcludePrefixes = exclusions
 	case RoutingSourceInterfaceList:
 		if normalized.Name == "" {
 			return nil, fmt.Errorf("%w：%s 来源需要一个名称", ErrRoutingSourceScopeInvalid, normalized.Kind)
@@ -225,6 +235,9 @@ func RoutingSourceLegacyProjection(scope RoutingSourceScope, source Subject) (Su
 	case RoutingSourceInterfaceList:
 		return Subject{Mode: SubjectModeAll}, NormalizeTrafficIngressScopeUnvalidated(TrafficIngressScope{InterfaceLists: []string{normalizedScope.Name}}), nil
 	case RoutingSourceAll:
+		if len(normalizedScope.ExcludePrefixes) > 0 {
+			return Subject{Mode: SubjectModeExcluded, Prefixes: append([]string{}, normalizedScope.ExcludePrefixes...)}, NormalizeTrafficIngressScopeUnvalidated(TrafficIngressScope{}), nil
+		}
 		return Subject{Mode: SubjectModeAll}, NormalizeTrafficIngressScopeUnvalidated(TrafficIngressScope{}), nil
 	default:
 		return Subject{}, TrafficIngressScope{}, fmt.Errorf("%w：不支持的来源类型 %q", ErrRoutingSourceScopeInvalid, normalizedScope.Kind)
@@ -262,10 +275,24 @@ func normalizeRoutingSubjectForSource(scope RoutingSourceScope, source Subject) 
 			return Subject{}, fmt.Errorf("%w：带排除地址的接口来源需要匹配的「排除」来源投影", ErrRoutingSourceScopeInvalid)
 		}
 		return normalized, nil
-	case RoutingSourceInterfaceList, RoutingSourceAll:
+	case RoutingSourceInterfaceList:
 		if normalized.Mode != SubjectModeAll || len(normalized.Members) != 0 || len(normalized.Prefixes) != 0 {
 			return Subject{}, fmt.Errorf("%w：%s 来源使用「全部终端」兼容投影", ErrRoutingSourceScopeInvalid, scope.Kind)
 		}
+	case RoutingSourceAll:
+		if len(scope.ExcludePrefixes) == 0 {
+			if normalized.Mode != SubjectModeAll || len(normalized.Members) != 0 || len(normalized.Prefixes) != 0 {
+				return Subject{}, fmt.Errorf("%w：%s 来源使用「全部终端」兼容投影", ErrRoutingSourceScopeInvalid, scope.Kind)
+			}
+			return normalized, nil
+		}
+		if normalized.Mode == SubjectModeAll && len(normalized.Members) == 0 && len(normalized.Prefixes) == 0 {
+			return normalized, nil
+		}
+		if normalized.Mode != SubjectModeExcluded || len(normalized.Members) != 0 || !reflect.DeepEqual(normalized.Prefixes, scope.ExcludePrefixes) {
+			return Subject{}, fmt.Errorf("%w：带排除地址的全部内网来源需要匹配的「排除」来源投影", ErrRoutingSourceScopeInvalid)
+		}
+		return normalized, nil
 	}
 	return normalized, nil
 }
@@ -444,11 +471,15 @@ type routingSubjectMemberHash struct {
 }
 
 type routingRuleSourceHash struct {
-	ID                    string              `json:"id"`
-	IncludeKeywordDomains bool                `json:"includeKeywordDomains"`
-	SourceScope           *RoutingSourceScope `json:"sourceScope,omitempty"`
-	Subject               routingSubjectHash  `json:"subject"`
-	Ingress               TrafficIngressScope `json:"ingress"`
+	ID                    string                       `json:"id"`
+	Action                string                       `json:"action,omitempty"`
+	TargetScope           string                       `json:"targetScope,omitempty"`
+	Priority              int                          `json:"priority,omitempty"`
+	Schedule              accesscontrol.AccessSchedule `json:"schedule,omitempty"`
+	IncludeKeywordDomains bool                         `json:"includeKeywordDomains"`
+	SourceScope           *RoutingSourceScope          `json:"sourceScope,omitempty"`
+	Subject               routingSubjectHash           `json:"subject"`
+	Ingress               TrafficIngressScope          `json:"ingress"`
 }
 
 func newRoutingRuleSourceHash(rule RoutingRule) routingRuleSourceHash {
@@ -461,19 +492,22 @@ func newRoutingRuleSourceHash(rule RoutingRule) routingRuleSourceHash {
 		})
 	}
 	sort.Slice(members, func(i, j int) bool { return members[i].TerminalID < members[j].TerminalID })
+	normalizedSchedule, err := accesscontrol.NormalizeSchedule(rule.Schedule)
+	if err != nil {
+		normalizedSchedule = rule.Schedule
+	}
 	return routingRuleSourceHash{
-		ID: rule.ID, IncludeKeywordDomains: rule.IncludeKeywordDomains, SourceScope: rule.SourceScope,
+		ID: rule.ID, Action: rule.EffectiveAction(), TargetScope: rule.EffectiveTargetScope(),
+		Priority: rule.Priority, Schedule: normalizedSchedule,
+		IncludeKeywordDomains: rule.IncludeKeywordDomains, SourceScope: rule.SourceScope,
 		Subject: routingSubjectHash{Mode: rule.Subject.Mode, Members: members, Prefixes: append([]string(nil), rule.Subject.Prefixes...)},
 		Ingress: NormalizeTrafficIngressScopeUnvalidated(rule.Ingress),
 	}
 }
 
 func routingRuleSourceHashes(rules []RoutingRule) []routingRuleSourceHash {
-	result := make([]routingRuleSourceHash, 0)
+	result := make([]routingRuleSourceHash, 0, len(rules))
 	for _, rule := range rules {
-		if rule.SourceScope == nil {
-			continue
-		}
 		result = append(result, newRoutingRuleSourceHash(rule))
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })

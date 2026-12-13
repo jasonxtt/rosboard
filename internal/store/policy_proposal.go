@@ -74,6 +74,11 @@ func (r *PolicyRepository) CommitPolicyProposal(ctx context.Context, proposal po
 			return 0, err
 		}
 	}
+	if len(proposal.RuleOrder) > 0 {
+		if err := reorderRoutingRulesTx(ctx, tx, proposal.RuleOrder, now); err != nil {
+			return 0, err
+		}
+	}
 	if err := bumpDesiredRevision(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -268,6 +273,16 @@ func checkProposalDependenciesTx(ctx context.Context, tx *sql.Tx, proposal polic
 			return err
 		}
 	}
+	for id, expectedRevision := range proposal.RuleRevisions {
+		var revision int64
+		err := tx.QueryRowContext(ctx, `SELECT revision FROM policy_v2_routing_rules WHERE id = ?`, id).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && revision != expectedRevision {
+			return policyv2.ErrRevisionStale
+		}
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -299,12 +314,14 @@ func saveProposalRoutingRuleTx(ctx context.Context, tx *sql.Tx, value policyv2.R
 	}
 	value.Ingress = policyv2.NormalizeTrafficIngressScopeUnvalidated(value.Ingress)
 	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT pending_delete FROM policy_v2_egresses WHERE id = ?`, value.EgressID).Scan(&pending); errors.Is(err, sql.ErrNoRows) {
-		return policyv2.ErrEgressNotFound
-	} else if err != nil {
-		return err
-	} else if pending != 0 {
-		return policyv2.ErrEgressNotFound
+	if value.UsesEgress() {
+		if err := tx.QueryRowContext(ctx, `SELECT pending_delete FROM policy_v2_egresses WHERE id = ?`, value.EgressID).Scan(&pending); errors.Is(err, sql.ErrNoRows) {
+			return policyv2.ErrEgressNotFound
+		} else if err != nil {
+			return err
+		} else if pending != 0 {
+			return policyv2.ErrEgressNotFound
+		}
 	}
 	for _, targetID := range value.TargetListIDs {
 		if err := tx.QueryRowContext(ctx, `SELECT pending_delete FROM policy_v2_sources WHERE id = ?`, targetID).Scan(&pending); errors.Is(err, sql.ErrNoRows) {
@@ -340,7 +357,11 @@ func saveProposalRoutingRuleTx(ctx context.Context, tx *sql.Tx, value policyv2.R
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_v2_routing_rules (id, name, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, egress_id=excluded.egress_id, subject_mode=excluded.subject_mode, source_scope_json=excluded.source_scope_json, ingress_interface_lists_json=excluded.ingress_interface_lists_json, ingress_interfaces_json=excluded.ingress_interfaces_json, priority=excluded.priority, enabled=excluded.enabled, include_keyword_domains=excluded.include_keyword_domains, revision=excluded.revision, updated_at=excluded.updated_at`, value.ID, value.Name, value.EgressID, value.Subject.Mode, sourceScopeJSON, string(ingressLists), string(ingressInterfaces), value.Priority, boolToInt(value.Enabled), boolToInt(value.IncludeKeywordDomains), value.Revision, unixTime(value.CreatedAt), unixTime(value.UpdatedAt)); err != nil {
+	scheduleJSON, err := marshalRuleSchedule(value.Schedule)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_v2_routing_rules (id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, action=excluded.action, egress_id=excluded.egress_id, subject_mode=excluded.subject_mode, source_scope_json=excluded.source_scope_json, ingress_interface_lists_json=excluded.ingress_interface_lists_json, ingress_interfaces_json=excluded.ingress_interfaces_json, target_scope=excluded.target_scope, schedule_json=excluded.schedule_json, priority=excluded.priority, enabled=excluded.enabled, include_keyword_domains=excluded.include_keyword_domains, revision=excluded.revision, updated_at=excluded.updated_at`, value.ID, value.Name, value.EffectiveAction(), nullableText(value.EgressID), value.Subject.Mode, sourceScopeJSON, string(ingressLists), string(ingressInterfaces), value.EffectiveTargetScope(), scheduleJSON, value.Priority, boolToInt(value.Enabled), boolToInt(value.IncludeKeywordDomains), value.Revision, unixTime(value.CreatedAt), unixTime(value.UpdatedAt)); err != nil {
 		return fmt.Errorf("save proposed routing rule: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_v2_routing_rule_targets WHERE rule_id = ?`, value.ID); err != nil {

@@ -98,7 +98,7 @@ func TestRoutingRuleConflictsRequireSubjectTargetAndEgressOverlap(t *testing.T) 
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			rules := []RoutingRule{
-				{ID: "left", Subject: test.leftSubject, TargetListIDs: []string{test.leftTarget}, EgressID: test.leftEgress, Priority: 20, Enabled: true},
+				{ID: "left", Subject: test.leftSubject, TargetListIDs: []string{test.leftTarget}, EgressID: test.leftEgress, Priority: 10, Enabled: true},
 				{ID: "right", Subject: test.rightSubject, TargetListIDs: []string{test.rightTarget}, EgressID: test.rightEgress, Priority: 10, Enabled: true},
 			}
 			conflicts := RoutingRuleConflicts(rules, targets, kinds)
@@ -106,6 +106,14 @@ func TestRoutingRuleConflictsRequireSubjectTargetAndEgressOverlap(t *testing.T) 
 				t.Fatalf("conflicts=%#v, want %d", conflicts, test.want)
 			}
 		})
+	}
+	// Distinct priorities resolve deterministically top-to-bottom (first match wins).
+	orderedRules := []RoutingRule{
+		{ID: "top", Subject: all, TargetListIDs: []string{"ip-a"}, EgressID: "wan-a", Priority: 10, Enabled: true},
+		{ID: "bottom", Subject: all, TargetListIDs: []string{"ip-b"}, EgressID: "wan-b", Priority: 20, Enabled: true},
+	}
+	if conflicts := RoutingRuleConflicts(orderedRules, targets, kinds); len(conflicts) != 0 {
+		t.Fatalf("distinct priority rules must not conflict: %#v", conflicts)
 	}
 }
 

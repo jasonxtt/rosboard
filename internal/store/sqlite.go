@@ -1313,6 +1313,32 @@ func mergeTerminalTx(ctx context.Context, tx *sql.Tx, deviceID, fromID, toID str
 			return errors.New("access-control state is missing")
 		}
 	}
+	routingChanged := false
+	result, err = tx.ExecContext(ctx, `DELETE FROM policy_v2_routing_rule_members AS source
+		WHERE source.terminal_id = ?
+		AND EXISTS (SELECT 1 FROM policy_v2_routing_rule_members AS target WHERE target.rule_id = source.rule_id AND target.terminal_id = ?)`, fromID, toID)
+	if err != nil {
+		return fmt.Errorf("deduplicate merged traffic rule members: %w", err)
+	}
+	if rows, rowsErr = result.RowsAffected(); rowsErr != nil {
+		return fmt.Errorf("read merged traffic rule member delete result: %w", rowsErr)
+	} else if rows > 0 {
+		routingChanged = true
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE policy_v2_routing_rule_members SET terminal_id = ? WHERE terminal_id = ?`, toID, fromID)
+	if err != nil {
+		return fmt.Errorf("move traffic rule member identity: %w", err)
+	}
+	if rows, rowsErr = result.RowsAffected(); rowsErr != nil {
+		return fmt.Errorf("read merged traffic rule member update result: %w", rowsErr)
+	} else if rows > 0 {
+		routingChanged = true
+	}
+	if routingChanged {
+		if err := bumpDesiredRevision(ctx, tx); err != nil {
+			return fmt.Errorf("bump merged traffic rules revision: %w", err)
+		}
+	}
 	_, _ = tx.ExecContext(ctx, `DELETE FROM terminals WHERE device_id = ? AND id = ?`, deviceID, fromID)
 	return nil
 }

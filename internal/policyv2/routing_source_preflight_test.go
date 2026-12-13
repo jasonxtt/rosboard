@@ -102,7 +102,7 @@ func TestValidateRoutingSourcesUsesLiveObjectsAndWarningsOnlyForInterfaceHealth(
 	}
 }
 
-func TestValidateRoutingSourcesKeepsAllDeferredWithoutRouterOSRead(t *testing.T) {
+func TestValidateRoutingSourcesAllowsFirstClassAllWithoutRouterOSRead(t *testing.T) {
 	repository := &routingSourcePreflightRepository{rules: []RoutingRule{{
 		ID: "all-rule", Name: "All", EgressID: "wan", TargetListIDs: []string{"target"}, Enabled: true,
 		SourceScope: &RoutingSourceScope{Kind: RoutingSourceAll}, Subject: Subject{Mode: SubjectModeAll},
@@ -111,8 +111,8 @@ func TestValidateRoutingSourcesKeepsAllDeferredWithoutRouterOSRead(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 0 || len(blockers) != 1 || blockers[0].Code != RoutingSourceAllDeferredCode {
-		t.Fatalf("all source preflight=%#v warnings=%#v, want one stable deferred blocker", blockers, warnings)
+	if len(warnings) != 0 || len(blockers) != 0 {
+		t.Fatalf("all source preflight=%#v warnings=%#v, want zero blockers/warnings", blockers, warnings)
 	}
 }
 

@@ -12,23 +12,24 @@ import (
 
 func accessCapabilityBlockers(ctx context.Context, mutation PolicyMutation, desired []DesiredObject) ([]PlanIssue, error) {
 	ordered, scheduled := accessFilterMenus(desired)
-	if len(ordered) == 0 {
+	if len(ordered) == 0 && len(scheduled) == 0 {
 		return nil, nil
 	}
-
-	verifier, ok := mutation.(AccessCapabilityVerifier)
-	if !ok {
-		return accessCapabilityIssues(ordered, errors.New("RouterOS 写入客户端不支持访问控制能力探测")), nil
-	}
-	if err := verifier.VerifyAccessControlCapabilities(ctx, ordered); err != nil {
-		return accessCapabilityIssues(ordered, err), nil
+	if len(ordered) > 0 {
+		verifier, ok := mutation.(AccessCapabilityVerifier)
+		if !ok {
+			return accessCapabilityIssues(ordered, errors.New("RouterOS 写入客户端不支持访问控制能力探测")), nil
+		}
+		if err := verifier.VerifyAccessControlCapabilities(ctx, ordered); err != nil {
+			return accessCapabilityIssues(ordered, err), nil
+		}
 	}
 	if len(scheduled) == 0 {
 		return nil, nil
 	}
 	timeVerifier, ok := mutation.(AccessTimeCapabilityVerifier)
 	if !ok {
-		return accessTimeCapabilityIssues(scheduled, errors.New("RouterOS 写入客户端不支持访问控制时间能力探测")), nil
+		return accessTimeCapabilityIssues(scheduled, errors.New("RouterOS 写入客户端不支持时间计划能力探测")), nil
 	}
 	if err := timeVerifier.VerifyAccessControlTimeCapabilities(ctx, scheduled); err != nil {
 		return accessTimeCapabilityIssues(scheduled, err), nil
@@ -40,15 +41,18 @@ func accessFilterMenus(desired []DesiredObject) (ordered, scheduled []routeros.M
 	menus := make(map[routeros.MutationMenu]bool)
 	scheduledMenus := make(map[routeros.MutationMenu]bool)
 	for _, object := range desired {
-		if !strings.HasPrefix(object.LogicalID, "access:") || object.Fields["chain"] == "" {
+		if object.Fields["chain"] == "" {
 			continue
 		}
 		menu := routeros.MutationMenu(object.Menu)
-		if menu == routeros.MenuIPFirewallFilter || menu == routeros.MenuIPv6FirewallFilter {
+		isAccessOrGuard := strings.HasPrefix(object.LogicalID, "access:") || strings.HasPrefix(object.LogicalID, "traffic-guard:")
+		if isAccessOrGuard && (menu == routeros.MenuIPFirewallFilter || menu == routeros.MenuIPv6FirewallFilter) {
 			menus[menu] = true
-			if strings.TrimSpace(object.Fields["time"]) != "" {
-				scheduledMenus[menu] = true
-			}
+		}
+		if strings.TrimSpace(object.Fields["time"]) != "" &&
+			(menu == routeros.MenuIPFirewallFilter || menu == routeros.MenuIPv6FirewallFilter ||
+				menu == routeros.MenuIPFirewallMangle || menu == routeros.MenuIPv6FirewallMangle) {
+			scheduledMenus[menu] = true
 		}
 	}
 	ordered = make([]routeros.MutationMenu, 0, len(menus))
@@ -108,12 +112,12 @@ func accessTimeCapabilityIssues(menus []routeros.MutationMenu, err error) []Plan
 	issues := make([]PlanIssue, 0, len(menus))
 	for _, menu := range menus {
 		family := string(FamilyIPv4)
-		if menu == routeros.MenuIPv6FirewallFilter {
+		if menu == routeros.MenuIPv6FirewallFilter || menu == routeros.MenuIPv6FirewallMangle {
 			family = string(FamilyIPv6)
 		}
 		issues = append(issues, PlanIssue{
 			Code: "routeros_access_time_capability_unverified", Status: "blocker", Family: family,
-			Reason: fmt.Sprintf("无法证明 RouterOS %s 过滤器支持访问控制的 time 时间匹配器；限时规则已阻止同步：%v", family, err),
+			Reason: fmt.Sprintf("无法证明 RouterOS %s (%s) 支持时间计划的 time 匹配器；定时规则已阻止同步：%v", family, menu, err),
 		})
 	}
 	return issues

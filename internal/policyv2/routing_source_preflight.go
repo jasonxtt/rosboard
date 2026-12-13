@@ -55,7 +55,9 @@ func ValidateRoutingSources(ctx context.Context, reader PolicyReader, repository
 		}
 		switch scope.Kind {
 		case RoutingSourceAll:
-			blockers = append(blockers, routingSourceAllDeferredIssue(rule.ID))
+			// All-local source is bounded by proven local LAN prefixes from
+			// Scope.PrefixesForFamily in the unified compiler; no deferred
+			// blocker is needed.
 		case RoutingSourceInterface:
 			for _, name := range scope.Interfaces {
 				interfaceRefs = append(interfaceRefs, routingSourceNameRef{rule: rule, name: name})
