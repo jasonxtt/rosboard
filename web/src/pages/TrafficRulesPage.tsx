@@ -472,7 +472,7 @@ export default function TrafficRulesPage() {
         setInternetPrompt(null)
         setReviewPlan(envelope)
       } catch (error) {
-        toast(errorMessage(error, '排序变更计划生成失败'), { tone: 'err' })
+        toast(errorMessage(error, '优先级变更计划生成失败'), { tone: 'err' })
       } finally {
         setReviewGenerating(false)
       }
@@ -671,7 +671,7 @@ export default function TrafficRulesPage() {
             <h1>流量规则</h1>
             <span className="tr-count-pill">{counts.all} 条规则</span>
           </div>
-          <p className="tr-header-sub">按自上而下顺序命中即止，统一管理指定出口分流、默认路由直连放行与访问阻断。</p>
+          <p className="tr-header-sub">按优先级自上而下命中即止，统一管理指定出口分流、默认路由直连放行与访问阻断。</p>
         </div>
         <div className="tr-header-actions">
           <Button size="sm" onClick={() => navigate('target-library')}>
@@ -702,7 +702,7 @@ export default function TrafficRulesPage() {
 
       {writeBlocked ? (
         <Notice tone="warn" title="当前 RouterOS 账号仅具备只读权限">
-          请在设备管理中为当前设备配置具备写入权限的 RouterOS 账号后，再新建、调整顺序或应用流量规则。
+          请在设备管理中为当前设备配置具备写入权限的 RouterOS 账号后，再新建、调整优先级或应用流量规则。
         </Notice>
       ) : null}
 
@@ -758,12 +758,12 @@ export default function TrafficRulesPage() {
       {orderDirty ? (
         <div className="tr-order-bar" role="status">
           <div className="tr-order-bar-text">
-            <Badge tone="accent">排序待应用</Badge>
-            <span>规则顺序已调整，预览 RouterOS 变更并确认后生效。</span>
+            <Badge tone="accent">优先级待应用</Badge>
+            <span>规则优先级已调整，预览 RouterOS 变更并确认后生效。</span>
           </div>
           <div className="tr-order-bar-actions">
             <Button size="sm" disabled={reviewGenerating} onClick={() => setDraftOrder(null)}>
-              撤销排序
+              撤销调整
             </Button>
             <Button
               size="sm"
@@ -771,7 +771,7 @@ export default function TrafficRulesPage() {
               loading={reviewGenerating}
               onClick={() => void previewReorder(orderedRules.map((r) => r.id))}
             >
-              预览并应用排序
+              预览并应用优先级
             </Button>
           </div>
         </div>
@@ -791,7 +791,7 @@ export default function TrafficRulesPage() {
         />
         <div className="tr-toolbar-right">
           {actionFilter !== 'all' || search.trim() ? (
-            <span className="tr-reorder-locked-hint">筛选时已暂停排序，切回「全部」可拖动调整顺序</span>
+            <span className="tr-reorder-locked-hint">筛选时已暂停调整优先级，切回「全部」可拖动调整</span>
           ) : null}
           <SearchInput
             value={search}
@@ -832,7 +832,7 @@ export default function TrafficRulesPage() {
             <table className="tr-table" aria-label="流量规则列表">
               <thead>
                 <tr>
-                  <th className="tr-col-order">顺序</th>
+                  <th className="tr-col-order">优先级</th>
                   <th className="tr-col-name">规则名称</th>
                   <th className="tr-col-source">来源</th>
                   <th className="tr-col-target">目标</th>
@@ -886,7 +886,7 @@ export default function TrafficRulesPage() {
                         <div className="tr-order-controls">
                           <span
                             className={`tr-drag-handle${reorderLocked ? ' locked' : ''}`}
-                            title={reorderLocked ? '筛选状态下已暂停拖拽排序' : '拖动调整命中顺序'}
+                            title={reorderLocked ? '筛选状态下已暂停拖拽调整' : '拖动调整优先级'}
                             aria-hidden="true"
                           >
                             ⠿
@@ -1129,7 +1129,7 @@ export default function TrafficRulesPage() {
       {overview?.boundary ? (
         <section className="tr-secondary-section">
           <details className="tr-disclosure">
-            <summary>规则匹配顺序与 RouterOS 技术边界说明</summary>
+            <summary>规则优先级与 RouterOS 技术边界说明</summary>
             <div className="tr-disclosure-body">
               <p className="tr-boundary-text">{overview.boundary}</p>
             </div>
