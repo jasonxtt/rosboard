@@ -474,6 +474,7 @@ type routingRuleSourceHash struct {
 	ID                    string                       `json:"id"`
 	Action                string                       `json:"action,omitempty"`
 	TargetScope           string                       `json:"targetScope,omitempty"`
+	InternetInterfaces    []string                     `json:"internetInterfaces,omitempty"`
 	Priority              int                          `json:"priority,omitempty"`
 	Schedule              accesscontrol.AccessSchedule `json:"schedule,omitempty"`
 	IncludeKeywordDomains bool                         `json:"includeKeywordDomains"`
@@ -496,8 +497,11 @@ func newRoutingRuleSourceHash(rule RoutingRule) routingRuleSourceHash {
 	if err != nil {
 		normalizedSchedule = rule.Schedule
 	}
+	internetInterfaces := append([]string(nil), rule.InternetInterfaces...)
+	sort.Strings(internetInterfaces)
 	return routingRuleSourceHash{
 		ID: rule.ID, Action: rule.EffectiveAction(), TargetScope: rule.EffectiveTargetScope(),
+		InternetInterfaces: internetInterfaces,
 		Priority: rule.Priority, Schedule: normalizedSchedule,
 		IncludeKeywordDomains: rule.IncludeKeywordDomains, SourceScope: rule.SourceScope,
 		Subject: routingSubjectHash{Mode: rule.Subject.Mode, Members: members, Prefixes: append([]string(nil), rule.Subject.Prefixes...)},

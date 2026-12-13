@@ -11,6 +11,7 @@ import {
   initialIncludeKeywordDomains,
   type ApplicationPresetSelection,
   type Egress,
+  type InternetEgressDiscovery,
   type PlanEnvelope,
   type PolicyDiscovery,
   type PolicyPlanProposal,
@@ -217,6 +218,12 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
   const [targetLists, setTargetLists] = useState<TargetList[]>(() => [...context.targetLists])
   const [creatingTargetKind, setCreatingTargetKind] = useState<'domain' | 'ip' | null>(null)
   const [presetPresentations, setPresetPresentations] = useState<PresetPresentation[]>([])
+  const [blockInterfaceMode, setBlockInterfaceMode] = useState<'auto' | 'custom'>(() =>
+    rule?.internetInterfaces && rule.internetInterfaces.length > 0 ? 'custom' : 'auto',
+  )
+  const [customInternetInterfaces, setCustomInternetInterfaces] = useState<string[]>(() => [
+    ...(rule?.internetInterfaces ?? []),
+  ])
 
   // Egress state (quick-pick existing OR custom new/edited egress)
   const [selectedEgressID, setSelectedEgressID] = useState<string>(() => {
@@ -234,6 +241,7 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [sourceSelectors, setSourceSelectors] = useState<Awaited<ReturnType<typeof fetchPolicyDiscoverySnapshot>>['sourceSelectors'] | null>(null)
   const [sourceSelectorError, setSourceSelectorError] = useState<string | null>(null)
+  const [internetEgressDiscovery, setInternetEgressDiscovery] = useState<InternetEgressDiscovery | null>(null)
 
   // Plan preview & InternetEgressModal state
   const [generating, setGenerating] = useState(false)
@@ -253,6 +261,7 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
         setDiscoveryError(null)
         setSourceSelectors(value.sourceSelectors)
         setSourceSelectorError(null)
+        setInternetEgressDiscovery(value.internetEgresses ?? null)
       })
       .catch((loadError) => {
         if (!active) return
@@ -264,6 +273,59 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
       active = false
     }
   }, [deviceID])
+
+  const autoDetectedInternetEgresses = useMemo(() => {
+    if (!internetEgressDiscovery) return []
+    return Array.from(
+      new Set([
+        ...(internetEgressDiscovery.egresses.ipv4 ?? []),
+        ...(internetEgressDiscovery.egresses.ipv6 ?? []),
+      ]),
+    ).sort()
+  }, [internetEgressDiscovery])
+
+  const selectableBlockInterfaces = useMemo(() => {
+    const autoSet = new Set(autoDetectedInternetEgresses)
+    const byName = new Map<string, { name: string; type: string; running: boolean; isAutoWAN: boolean; reason?: string }>()
+    for (const list of Object.values(internetEgressDiscovery?.candidates ?? {})) {
+      for (const candidate of list) {
+        if (!candidate.interface || byName.has(candidate.interface)) continue
+        byName.set(candidate.interface, {
+          name: candidate.interface,
+          type: candidate.type,
+          running: candidate.running,
+          isAutoWAN: autoSet.has(candidate.interface),
+          reason: candidate.reason,
+        })
+      }
+    }
+    for (const iface of discovery?.wans ?? []) {
+      if (!iface.interface || byName.has(iface.interface)) continue
+      byName.set(iface.interface, {
+        name: iface.interface,
+        type: iface.type,
+        running: iface.running,
+        isAutoWAN: autoSet.has(iface.interface),
+      })
+    }
+    for (const saved of customInternetInterfaces) {
+      if (saved && !byName.has(saved)) {
+        byName.set(saved, {
+          name: saved,
+          type: '已保存接口',
+          running: false,
+          isAutoWAN: autoSet.has(saved),
+        })
+      }
+    }
+    const rank = (item: { isAutoWAN: boolean; type: string; name: string }) => {
+      if (item.isAutoWAN) return 0
+      const t = `${item.type} ${item.name}`.toLowerCase()
+      if (/ppp|wan|wg|wireguard|lte|wwan|tun|ovpn|l2tp/.test(t)) return 1
+      return 2
+    }
+    return Array.from(byName.values()).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+  }, [autoDetectedInternetEgresses, customInternetInterfaces, discovery, internetEgressDiscovery])
 
   const interfaceSource: RoutingInterfaceSource = useMemo(
     () => ({
@@ -313,12 +375,17 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
         errors.push('请选择一个已有出口，或切换为自定义出口')
       }
     }
+    if (action === 'block' && targetScope === 'internet' && blockInterfaceMode === 'custom' && customInternetInterfaces.length === 0) {
+      errors.push('自定义阻断出口模式下，请至少勾选一个要阻断的出口接口')
+    }
     const scheduleError = validateAccessSchedule(schedule)
     if (scheduleError) errors.push(scheduleError)
     return errors
   }, [
     action,
+    blockInterfaceMode,
     chosenExistingEgress,
+    customInternetInterfaces.length,
     discovery,
     egressDraft,
     interfaceSource,
@@ -369,6 +436,9 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
       name: ruleName.trim(),
       action,
       targetScope,
+      ...(action === 'block' && targetScope === 'internet' && blockInterfaceMode === 'custom'
+        ? { internetInterfaces: [...customInternetInterfaces].sort() }
+        : {}),
       schedule,
       subject: typedSubject,
       ingress: sourceKind === 'legacy' ? trafficIngress : { interfaceLists: [], interfaces: [] },
@@ -409,10 +479,19 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
         ? `${accessScheduleSummary(schedule)}${action === 'block' ? '（窗口内立即切断现有与新建连接）' : '（仅作用于窗口内的新建连接）'}`
         : '全天生效'
 
+    const targetSummary =
+      targetScope === 'internet'
+        ? action === 'block'
+          ? blockInterfaceMode === 'custom'
+            ? `整个互联网（仅阻断出口：${customInternetInterfaces.join('、')}；自动排除私网/内网）`
+            : `整个互联网（自动识别出口${autoDetectedInternetEgresses.length ? `：${autoDetectedInternetEgresses.join('、')}` : ''}；自动排除私网与 WG 组网段）`
+          : '整个互联网（自动排除内网与私网网段）'
+        : targetNamesForSummary(targetListIDs, targetLists, presetPresentations)
+
     const summary: PlanSummaryEntry[] = [
       ['规则名称', `${ruleName.trim()}${enabled ? '' : '（已停用）'}`],
       ['匹配来源', sourceSummaryLabel(sourceKind, interfaceSource, typedSubject, trafficIngress, context.terminals)],
-      ['匹配目标', targetScope === 'internet' ? '整个互联网（自动排除内网与本地接口）' : targetNamesForSummary(targetListIDs, targetLists, presetPresentations)],
+      ['匹配目标', targetSummary],
       ['执行动作', actionSummary],
       ['生效时间', scheduleText],
     ]
@@ -668,6 +747,87 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
                   </span>
                 </label>
               </div>
+
+              {action === 'block' && targetScope === 'internet' ? (
+                <div className="tr-block-egress-box">
+                  <span className="field-label">阻断出口范围（区分 PPPoE 与 WireGuard 等隧道）</span>
+                  <div className="pol-choice-list pol-choice-row" role="radiogroup" aria-label="互联网阻断出口范围">
+                    <label className={`pol-choice${blockInterfaceMode === 'auto' ? ' pol-choice-active' : ''}`}>
+                      <input
+                        type="radio"
+                        checked={blockInterfaceMode === 'auto'}
+                        disabled={busy}
+                        onChange={() => setBlockInterfaceMode('auto')}
+                      />
+                      <span>
+                        <strong>自动识别全部互联网出口（推荐）</strong>
+                        <small>
+                          {autoDetectedInternetEgresses.length
+                            ? `当前自动识别：${autoDetectedInternetEgresses.join('、')}。`
+                            : '按 RouterOS 默认路由自动识别出口接口。'}
+                          自动排除 RFC1918 / 100.64.0.0/10 / fc00::/7 私网与本地 LAN，WireGuard 私网组网默认放行。
+                        </small>
+                      </span>
+                    </label>
+                    <label className={`pol-choice${blockInterfaceMode === 'custom' ? ' pol-choice-active' : ''}`}>
+                      <input
+                        type="radio"
+                        checked={blockInterfaceMode === 'custom'}
+                        disabled={busy}
+                        onChange={() => {
+                          setBlockInterfaceMode('custom')
+                          if (customInternetInterfaces.length === 0 && autoDetectedInternetEgresses.length > 0) {
+                            setCustomInternetInterfaces([...autoDetectedInternetEgresses])
+                          }
+                        }}
+                      />
+                      <span>
+                        <strong>自定义指定要阻断的出口接口</strong>
+                        <small>只阻断经勾选接口（如 pppoe-out1）访问公网；未勾选的出口（如 wg0）不受此规则阻断。</small>
+                      </span>
+                    </label>
+                  </div>
+
+                  {blockInterfaceMode === 'custom' ? (
+                    <div className="tr-block-iface-list" role="group" aria-label="选择要阻断的出口接口">
+                      {selectableBlockInterfaces.length > 0 ? (
+                        selectableBlockInterfaces.map((item) => {
+                          const checked = customInternetInterfaces.includes(item.name)
+                          return (
+                            <label key={item.name} className={`pol-choice${checked ? ' pol-choice-active' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={busy}
+                                onChange={() =>
+                                  setCustomInternetInterfaces((current) =>
+                                    current.includes(item.name)
+                                      ? current.filter((name) => name !== item.name)
+                                      : [...current, item.name],
+                                  )
+                                }
+                              />
+                              <span>
+                                <strong>
+                                  {item.name}
+                                  {item.isAutoWAN ? <Badge tone="accent">默认互联网出口</Badge> : null}
+                                  {item.running ? <Badge tone="ok">运行中</Badge> : <Badge tone="neutral">未运行</Badge>}
+                                </strong>
+                                <small>{item.type || 'interface'}</small>
+                              </span>
+                            </label>
+                          )
+                        })
+                      ) : (
+                        <p className="pol-hint">暂未读取到可选 RouterOS 接口，请检查设备连接后重试。</p>
+                      )}
+                      <small className="faint">
+                        说明：即使勾选了某接口，发往私网网段（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10、fc00::/7）和本地 LAN 的流量仍自动放行；未勾选的出口（例如 WireGuard 隧道）完全不受本规则限制。
+                      </small>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               {action === 'egress' ? (
                 <div className="tr-egress-box">

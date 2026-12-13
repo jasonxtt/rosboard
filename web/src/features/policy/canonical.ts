@@ -161,6 +161,7 @@ export type RoutingRule = {
   name: string
   action?: TrafficRuleAction
   targetScope?: TrafficRuleTargetScope
+  internetInterfaces?: string[]
   schedule?: import('./schedule').AccessSchedule
   subject: Subject
   ingress: TrafficIngressScope
@@ -220,7 +221,17 @@ export type DiscoveryRoute = { family: string; destination: string; gateway: str
 export type DiscoveryWAN = { interface: string; type: string; running: boolean; pointToPoint: boolean; proven: boolean; routes: DiscoveryRoute[] }
 export type DiscoveryCandidate = { name: string; kind: string; include: string[]; exclude: string[]; staticMembers: string[]; dynamicMembers: boolean; frozen: boolean; addresses: string[]; reason: string; coveredBy: string[]; default: boolean; dynamic: boolean; running: boolean }
 export type PolicyDiscovery = { available: boolean; reason?: string; warnings: string[]; snapshot: { fingerprint: string }; wans: DiscoveryWAN[]; trafficIngress: DiscoveryCandidate[] }
-export type PolicyDiscoverySnapshot = { discovery: PolicyDiscovery; sourceSelectors: PolicySourceSelectors }
+export type InternetEgressDiscoveryCandidate = { interface: string; type: string; running: boolean; reason?: string }
+export type InternetEgressDiscovery = {
+  egresses: Record<string, string[]>
+  issues: Record<string, string>
+  candidates: Record<string, InternetEgressDiscoveryCandidate[]>
+}
+export type PolicyDiscoverySnapshot = {
+  discovery: PolicyDiscovery
+  sourceSelectors: PolicySourceSelectors
+  internetEgresses?: InternetEgressDiscovery
+}
 
 export type PlanIssue = { code: string; status: string; family?: string; egressID?: string; logicalID?: string; reason: string; requiresAcknowledgement?: boolean }
 export type TargetVersionPromotion = { targetListId: string; versionId: string }
@@ -472,6 +483,7 @@ function parseRoutingRule(value: unknown): RoutingRule {
   const action: TrafficRuleAction = rawAction === 'direct' || rawAction === 'block' ? rawAction : 'egress'
   const rawTargetScope = stringValue(object.targetScope)
   const targetScope: TrafficRuleTargetScope = rawTargetScope === 'internet' ? 'internet' : 'targets'
+  const internetInterfaces = stringArray(object.internetInterfaces)
   const schedule = parseScheduleValue(object.schedule)
   const members = Array.isArray(object.members) ? parseRuleMembers(object.members) : undefined
   const status = stringValue(object.status) || undefined
@@ -481,6 +493,7 @@ function parseRoutingRule(value: unknown): RoutingRule {
     name: stringValue(object.name),
     action,
     targetScope,
+    ...(internetInterfaces.length ? { internetInterfaces } : {}),
     schedule,
     subject: parseSubject(object.subject),
     ingress: { interfaceLists: stringArray(ingress.interfaceLists), interfaces: stringArray(ingress.interfaces) },
@@ -566,11 +579,42 @@ function parseSourceSelectors(value: unknown): PolicySourceSelectors {
   }
 }
 
+function parseInternetEgressDiscovery(value: unknown): InternetEgressDiscovery | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const object = objectValue(value)
+  const egresses: Record<string, string[]> = {}
+  for (const [family, list] of Object.entries(objectValue(object.egresses))) {
+    egresses[family] = stringArray(list)
+  }
+  const issues: Record<string, string> = {}
+  for (const [family, reason] of Object.entries(objectValue(object.issues))) {
+    if (typeof reason === 'string' && reason) issues[family] = reason
+  }
+  const candidates: Record<string, InternetEgressDiscoveryCandidate[]> = {}
+  for (const [family, list] of Object.entries(objectValue(object.candidates))) {
+    if (!Array.isArray(list)) continue
+    candidates[family] = list
+      .map((raw) => {
+        const c = objectValue(raw)
+        return {
+          interface: stringValue(c.interface),
+          type: stringValue(c.type),
+          running: booleanValue(c.running),
+          reason: stringValue(c.reason) || undefined,
+        }
+      })
+      .filter((c) => c.interface)
+  }
+  return { egresses, issues, candidates }
+}
+
 function parsePolicyDiscoverySnapshot(value: unknown): PolicyDiscoverySnapshot {
   const object = objectValue(value)
+  const internetEgresses = parseInternetEgressDiscovery(object.internetEgresses)
   return {
     discovery: parseDiscovery(object.discovery),
     sourceSelectors: parseSourceSelectors(object.sourceSelectors),
+    ...(internetEgresses ? { internetEgresses } : {}),
   }
 }
 

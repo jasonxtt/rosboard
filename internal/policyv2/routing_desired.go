@@ -190,7 +190,8 @@ func buildRoutingDesiredWithOptions(
 	fallbackOwnerByTarget := make(map[string]string)
 	referencedEgresses := make(map[string]bool)
 	needsLocalExclusion := false
-	needsInternetWANBlock := false
+	needsAutoInternetWANBlock := false
+	hasCustomInternetBlock := false
 	for _, rule := range sortedRules {
 		if _, scheduleErr := trafficRuleScheduleMatchers(rule); scheduleErr != nil {
 			if rule.Enabled {
@@ -200,7 +201,11 @@ func buildRoutingDesiredWithOptions(
 		if rule.IsInternetTarget() && rule.Enabled {
 			needsLocalExclusion = true
 			if rule.IsBlock() {
-				needsInternetWANBlock = true
+				if rule.HasCustomInternetInterfaces() {
+					hasCustomInternetBlock = true
+				} else {
+					needsAutoInternetWANBlock = true
+				}
 			}
 		}
 		if rule.UsesEgress() {
@@ -339,11 +344,12 @@ func buildRoutingDesiredWithOptions(
 		}
 	}
 
-	// Discover RouterOS WAN default-route interfaces when any enabled rule
-	// blocks "internet".
+	// Discover RouterOS WAN default-route interfaces when any enabled auto-mode
+	// rule blocks "internet", and validate custom per-rule blocked egress
+	// interfaces when specified.
 	internetWANs := map[string][]string{}
 	internetWANIssues := map[string]string{}
-	if needsInternetWANBlock {
+	if needsAutoInternetWANBlock {
 		discovery := discoverInternetEgressesDetailed(ctx, reader, scope)
 		internetWANs, internetWANIssues = discovery.Egresses, discovery.Issues
 		result.InternetEgressCandidates = discovery.Candidates
@@ -357,6 +363,58 @@ func buildRoutingDesiredWithOptions(
 				add("traffic-internet-egress:list:"+string(family), routeros.MenuInterfaceList, "foundation", "流量规则互联网出口接口列表 · "+routingFamilyLabel(string(family)), map[string]string{"name": listName})
 				for _, iface := range egressNames {
 					add("traffic-internet-egress:member:"+string(family)+":"+iface, routeros.MenuInterfaceListMember, "foundation", "流量规则互联网出口接口 "+cleanReadableLabel(iface), map[string]string{"list": listName, "interface": iface})
+				}
+			}
+		}
+	}
+	customRuleEgresses := map[string][]string{}
+	if hasCustomInternetBlock {
+		var ifaceByName map[string]routeros.RouterOSObject
+		if reader != nil {
+			if rawIfaces, err := reader.PolicyList(ctx, routeros.ReadMenuInterface, []string{"name", "type", "disabled"}); err == nil && len(rawIfaces) > 0 {
+				ifaceByName = make(map[string]routeros.RouterOSObject, len(rawIfaces))
+				for _, obj := range rawIfaces {
+					if name := strings.TrimSpace(obj["name"]); name != "" {
+						ifaceByName[name] = obj
+					}
+				}
+			}
+		}
+		for _, rule := range sortedRules {
+			if !rule.Enabled || !rule.HasCustomInternetInterfaces() {
+				continue
+			}
+			valid := make([]string, 0, len(rule.InternetInterfaces))
+			invalid := make([]string, 0)
+			for _, iface := range rule.InternetInterfaces {
+				if ifaceByName != nil {
+					obj, found := ifaceByName[iface]
+					if !found || routerBool(obj["disabled"], false) {
+						invalid = append(invalid, iface)
+						continue
+					}
+				}
+				valid = append(valid, iface)
+			}
+			if len(invalid) > 0 {
+				result.Blockers = append(result.Blockers, PlanIssue{
+					Code:      "traffic_rule_internet_interface_unavailable",
+					Status:    "blocker",
+					LogicalID: rule.ID,
+					Reason:    "规则「" + displayName(rule.Name, rule.ID) + "」指定的阻断出口接口在 RouterOS 上不存在或已禁用：" + strings.Join(invalid, "、"),
+				})
+				continue
+			}
+			if len(valid) == 0 {
+				continue
+			}
+			customRuleEgresses[rule.ID] = valid
+			if len(valid) > 1 {
+				listName := TrafficRuleInternetEgressListName(managerID, deviceID, rule.ID)
+				ruleLabel := cleanReadableLabel(displayName(rule.Name, rule.ID))
+				add("traffic-rule-egress:list:"+rule.ID, routeros.MenuInterfaceList, "foundation", "流量阻断指定出口列表 · "+ruleLabel, map[string]string{"name": listName})
+				for _, iface := range valid {
+					add("traffic-rule-egress:member:"+rule.ID+":"+iface, routeros.MenuInterfaceListMember, "foundation", "流量阻断指定出口 · "+ruleLabel+" · "+cleanReadableLabel(iface), map[string]string{"list": listName, "interface": iface})
 				}
 			}
 		}
@@ -514,6 +572,7 @@ func buildRoutingDesiredWithOptions(
 			result, add, family, sortedRules, egressByID, sharedTargets,
 			matchersByFamily[family], localListByFamily[family],
 			internetWANs[string(family)], internetWANIssues[string(family)],
+			customRuleEgresses,
 			managerID, deviceID,
 		)
 	}
@@ -806,10 +865,12 @@ func buildUnifiedMangleFamily(
 			if !rule.Enabled {
 				continue
 			}
-			// If a block+internet rule sits above a lower-priority egress rule,
-			// stop prerouting from diverting blocked internet traffic to a LAN
-			// side-router next-hop.
-			if rule.IsInternetTarget() && hasLowerEgress[index] && localListName != "" {
+			// If an auto-mode block+internet rule sits above a lower-priority
+			// egress rule, stop prerouting from diverting blocked internet traffic
+			// to a LAN side-router next-hop. When custom InternetInterfaces are
+			// selected (e.g. block pppoe-out1 only, allow wg0), lower egress rules
+			// targeting unblocked interfaces remain allowed.
+			if rule.IsInternetTarget() && !rule.HasCustomInternetInterfaces() && hasLowerEgress[index] && localListName != "" {
 				for windowIndex, timeMatcher := range timeMatchers {
 					suffix := trafficScheduleSuffix(timeMatcher, windowIndex)
 					fields := map[string]string{

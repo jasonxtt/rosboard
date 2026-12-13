@@ -26,6 +26,10 @@ func TrafficInternetEgressListName(managerID, deviceID string, family AddressFam
 	return "rb_ine_" + shortHash("traffic-internet-egress:"+managerID+":"+deviceID+":"+string(family), 12)
 }
 
+func TrafficRuleInternetEgressListName(managerID, deviceID, ruleID string) string {
+	return "rb_ri_" + shortHash("traffic-rule-internet-egress:"+managerID+":"+deviceID+":"+ruleID, 12)
+}
+
 func TrafficDefaultForwarderName(managerID, deviceID string) string {
 	return "rb_dns_" + shortHash("traffic-default-forwarder:"+managerID+":"+deviceID, 12)
 }
@@ -113,6 +117,7 @@ func buildTrafficGuardFamily(
 	localListName string,
 	wanEgresses []string,
 	wanEgressIssue string,
+	customRuleEgresses map[string][]string,
 	managerID, deviceID string,
 ) {
 	familyName := string(family)
@@ -131,6 +136,12 @@ func buildTrafficGuardFamily(
 			continue
 		}
 		if rule.IsInternetTarget() {
+			if rule.HasCustomInternetInterfaces() {
+				if len(customRuleEgresses[rule.ID]) > 0 {
+					lastBlockIndex = index
+				}
+				continue
+			}
 			if len(wanEgresses) == 0 {
 				reason := strings.TrimSpace(wanEgressIssue)
 				if reason == "" {
@@ -193,7 +204,16 @@ func buildTrafficGuardFamily(
 
 		if rule.IsBlock() {
 			if rule.IsInternetTarget() {
-				if len(wanEgresses) == 0 {
+				ruleEgresses := wanEgresses
+				ruleEgressList := wanListName
+				if rule.HasCustomInternetInterfaces() {
+					ruleEgresses = customRuleEgresses[rule.ID]
+					ruleEgressList = ""
+					if len(ruleEgresses) > 1 {
+						ruleEgressList = TrafficRuleInternetEgressListName(managerID, deviceID, rule.ID)
+					}
+				}
+				if len(ruleEgresses) == 0 {
 					continue
 				}
 				emittedAnyBlock = true
@@ -203,10 +223,12 @@ func buildTrafficGuardFamily(
 						dir := "out"
 						dirLabel := "出站"
 						ifaceField := "out-interface"
+						remoteAddrField := "dst-address-list"
 						if inbound {
 							dir = "in"
 							dirLabel = "回程"
 							ifaceField = "in-interface"
+							remoteAddrField = "src-address-list"
 						}
 						fields := map[string]string{
 							"chain":       guardChain,
@@ -215,10 +237,16 @@ func buildTrafficGuardFamily(
 							"disabled":    "no",
 						}
 						applyFilterSourceMatcher(fields, matcher, inbound)
-						if wanListName != "" {
-							fields[ifaceField+"-list"] = wanListName
+						// Always exclude private/LAN/RFC6598/ULA destinations so
+						// WireGuard private mesh traffic is never blocked even when
+						// the tunnel interface also carries a default route.
+						if localListName != "" {
+							fields[remoteAddrField] = "!" + localListName
+						}
+						if ruleEgressList != "" {
+							fields[ifaceField+"-list"] = ruleEgressList
 						} else {
-							fields[ifaceField] = wanEgresses[0]
+							fields[ifaceField] = ruleEgresses[0]
 						}
 						if timeMatcher != "" {
 							fields["time"] = timeMatcher

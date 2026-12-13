@@ -313,3 +313,80 @@ func TestUnifiedTrafficRulesPreservesOfflineAutoMemberOnEdit(t *testing.T) {
 		t.Fatalf("expected zero blockers when editing offline auto member with last IP, got %+v", env.Plan.Blockers)
 	}
 }
+
+func TestUnifiedTrafficRulesDiscoverySnapshotAndCustomInternetInterfaces(t *testing.T) {
+	server, cleanup := newUnifiedPolicyAPIServer(t)
+	defer cleanup()
+
+	// 1. discovery-snapshot must include internetEgresses (auto-detected egresses + candidates).
+	snapRes := policyV2Request(t, server, http.MethodGet, "/discovery-snapshot", "")
+	if snapRes.Code != http.StatusOK {
+		t.Fatalf("discovery-snapshot status=%d body=%s", snapRes.Code, snapRes.Body.String())
+	}
+	var snap struct {
+		InternetEgresses *policyv2.InternetEgressDiscovery `json:"internetEgresses"`
+	}
+	if err := json.Unmarshal(snapRes.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.InternetEgresses == nil || len(snap.InternetEgresses.Egresses["ipv4"]) != 1 || snap.InternetEgresses.Egresses["ipv4"][0] != "pppoe-out1" {
+		t.Fatalf("expected auto-discovered pppoe-out1 in discovery-snapshot.internetEgresses, got %+v", snap.InternetEgresses)
+	}
+
+	// 2. Plan & save a block+internet rule restricted to custom internetInterfaces=["pppoe-out1"].
+	planRes := policyV2Request(t, server, http.MethodPost, "/plans", `{
+		"kind": "routing-policy",
+		"proposal": {
+			"routingRule": {
+				"id": "rr-block-pppoe",
+				"name": "仅禁 PPPoE 保留 WG",
+				"action": "block",
+				"targetScope": "internet",
+				"internetInterfaces": ["pppoe-out1"],
+				"sourceScope": {"kind": "ip"},
+				"subject": {"mode": "selected", "prefixes": ["10.0.0.50"]},
+				"schedule": {"mode": "always"},
+				"priority": 10,
+				"enabled": true
+			}
+		}
+	}`)
+	if planRes.Code != http.StatusCreated {
+		t.Fatalf("custom internetInterfaces plan failed: status=%d body=%s", planRes.Code, planRes.Body.String())
+	}
+	var env policyv2.PlanEnvelope
+	if err := json.Unmarshal(planRes.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Plan.Blockers) != 0 {
+		t.Fatalf("expected zero blockers for valid custom internetInterfaces, got %+v", env.Plan.Blockers)
+	}
+
+	// 3. Save with deferApply=true and verify round-trip through overview.
+	saveRes := policyV2Request(t, server, http.MethodPost, "/rules", `{
+		"id": "rr-block-pppoe",
+		"name": "仅禁 PPPoE 保留 WG",
+		"action": "block",
+		"targetScope": "internet",
+		"internetInterfaces": ["pppoe-out1"],
+		"sourceScope": {"kind": "ip"},
+		"subject": {"mode": "selected", "prefixes": ["10.0.0.50"]},
+		"schedule": {"mode": "always"},
+		"priority": 10,
+		"enabled": true,
+		"deferApply": true
+	}`)
+	if saveRes.Code != http.StatusOK {
+		t.Fatalf("save custom internetInterfaces rule failed: status=%d body=%s", saveRes.Code, saveRes.Body.String())
+	}
+	ovRes := policyV2Request(t, server, http.MethodGet, "/overview", "")
+	var ov struct {
+		Rules []unifiedTrafficRuleResponse `json:"rules"`
+	}
+	if err := json.Unmarshal(ovRes.Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Rules) != 1 || len(ov.Rules[0].InternetInterfaces) != 1 || ov.Rules[0].InternetInterfaces[0] != "pppoe-out1" {
+		t.Fatalf("expected internetInterfaces round-trip in overview, got %+v", ov.Rules)
+	}
+}

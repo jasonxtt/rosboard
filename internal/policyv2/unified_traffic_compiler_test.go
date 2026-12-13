@@ -324,8 +324,8 @@ func TestUnifiedTrafficCompilerInternetTargetAcrossAllActions(t *testing.T) {
 			}
 		case strings.HasPrefix(obj.LogicalID, "traffic-guard:rule:r-block-inet:ipv4:internet:out"):
 			blockWANFound = true
-			if obj.Fields["out-interface"] != "pppoe-out1" {
-				t.Fatalf("expected WAN out-interface=pppoe-out1 on block internet rule, got %+v", obj)
+			if obj.Fields["out-interface"] != "pppoe-out1" || !strings.HasPrefix(obj.Fields["dst-address-list"], "!rb_loc_") {
+				t.Fatalf("expected WAN out-interface=pppoe-out1 and !rb_loc_* on block internet rule, got %+v", obj)
 			}
 		}
 	}
@@ -380,5 +380,133 @@ func TestUnifiedTrafficCompilerBlockOnlyDomainUsesDefaultDNSForwarder(t *testing
 	}
 	if !forwarderFound || !staticFound || !guardFound {
 		t.Fatalf("missing expected block-only domain objects: forwarder=%v static=%v guard=%v", forwarderFound, staticFound, guardFound)
+	}
+}
+
+func TestUnifiedTrafficCompilerInternetBlockProtectsWGMeshAndSupportsCustomInterfaces(t *testing.T) {
+	repo := newFakeRoutingRepo()
+	repo.egresses = []Egress{{
+		ID: "eg-wg", Name: "WG 出海", Enabled: true, ListMode: ListModeShared, FailureMode: "strict",
+		Families: []EgressFamily{{Family: FamilyIPv4, Enabled: true, WANInterface: "wg0", Gateway: "wg0", RouteMode: "strict"}},
+	}}
+	// Rule 1: Block internet on pppoe-out1 ONLY (explicitly allowing wg0).
+	// Rule 2: Below it, route same client to wg0 egress (must NOT be blocked by routing-rule-block-guard).
+	// Rule 3: Multi-interface custom block on ["pppoe-out1", "pppoe-out2"].
+	repo.routingRules = []RoutingRule{
+		{
+			ID: "r-block-pppoe-only", Name: "禁 PPPoE 放行 WG", Action: RuleActionBlock,
+			SourceScope:        &RoutingSourceScope{Kind: RoutingSourceIP},
+			Subject:            Subject{Mode: SubjectModeSelected, Prefixes: []string{"10.0.0.50/32"}},
+			TargetScope:        RuleTargetScopeInternet,
+			InternetInterfaces: []string{"pppoe-out1"},
+			Schedule:           accesscontrol.AlwaysSchedule(), Priority: 10, Enabled: true,
+		},
+		{
+			ID: "r-wg-egress", Name: "走 WG", Action: RuleActionEgress, EgressID: "eg-wg",
+			SourceScope: &RoutingSourceScope{Kind: RoutingSourceIP},
+			Subject:     Subject{Mode: SubjectModeSelected, Prefixes: []string{"10.0.0.50/32"}},
+			TargetScope: RuleTargetScopeInternet,
+			Schedule:    accesscontrol.AlwaysSchedule(), Priority: 20, Enabled: true,
+		},
+		{
+			ID: "r-block-dual-wan", Name: "禁双拨宽带", Action: RuleActionBlock,
+			SourceScope:        &RoutingSourceScope{Kind: RoutingSourceIP},
+			Subject:            Subject{Mode: SubjectModeSelected, Prefixes: []string{"10.0.0.60/32"}},
+			TargetScope:        RuleTargetScopeInternet,
+			InternetInterfaces: []string{"pppoe-out1", "pppoe-out2"},
+			Schedule:           accesscontrol.AlwaysSchedule(), Priority: 30, Enabled: true,
+		},
+	}
+
+	reader := fakeRoutingReader{
+		byMenu: map[routeros.ReadMenu][]routeros.RouterOSObject{
+			routeros.ReadMenuInterface: {
+				{"name": "bridge", "type": "bridge", "running": "true", "disabled": "false"},
+				{"name": "pppoe-out1", "type": "pppoe-out", "running": "true", "disabled": "false"},
+				{"name": "pppoe-out2", "type": "pppoe-out", "running": "true", "disabled": "false"},
+				{"name": "wg0", "type": "wg", "running": "true", "disabled": "false"},
+			},
+			// Note: both pppoe-out1 and wg0 carry default routes, proving custom selection isolates pppoe-out1 only.
+			routeros.ReadMenuIPRoute: {
+				{"dst-address": "0.0.0.0/0", "gateway": "pppoe-out1", "immediate-gw": "pppoe-out1", "active": "true", "routing-table": "main"},
+				{"dst-address": "0.0.0.0/0", "gateway": "wg0", "immediate-gw": "wg0", "active": "true", "routing-table": "wg-table"},
+			},
+		},
+	}
+	scope := accesscontrol.Scope{
+		Prefixes:        []accesscontrol.ScopePrefix{{CIDR: "10.0.0.0/24", Family: "ipv4", Interface: "bridge"}},
+		LocalInterfaces: []string{"bridge"},
+	}
+
+	desired, err := buildDesiredForDomainWithTargetScope(
+		context.Background(), repo, reader, nil,
+		func() []accesscontrol.Terminal { return nil },
+		func() accesscontrol.Scope { return scope },
+		nil, PolicyDomainRouting, nil,
+	)
+	if err != nil {
+		t.Fatalf("build custom internet interfaces desired: %v", err)
+	}
+	if len(desired.Blockers) != 0 {
+		t.Fatalf("unexpected blockers: %+v", desired.Blockers)
+	}
+
+	var hasCGNATLocal, hasSingleOut, hasSingleIn, hasMultiList, hasMultiOut bool
+	for _, obj := range desired.Objects {
+		switch {
+		case obj.LogicalID == "traffic-local:ipv4:100.64.0.0/10":
+			hasCGNATLocal = true
+		case strings.HasPrefix(obj.LogicalID, "routing-rule-block-guard:r-block-pppoe-only"):
+			t.Fatalf("custom-interface block must not emit routing-rule-block-guard blocking lower wg0 egress: %+v", obj)
+		case obj.LogicalID == "traffic-guard:rule:r-block-pppoe-only:ipv4:internet:out":
+			hasSingleOut = true
+			if obj.Fields["out-interface"] != "pppoe-out1" || !strings.HasPrefix(obj.Fields["dst-address-list"], "!rb_loc_") {
+				t.Fatalf("unexpected single custom-interface out guard: %+v", obj)
+			}
+		case obj.LogicalID == "traffic-guard:rule:r-block-pppoe-only:ipv4:internet:in":
+			hasSingleIn = true
+			if obj.Fields["in-interface"] != "pppoe-out1" || !strings.HasPrefix(obj.Fields["src-address-list"], "!rb_loc_") {
+				t.Fatalf("unexpected single custom-interface in guard: %+v", obj)
+			}
+		case obj.LogicalID == "traffic-rule-egress:list:r-block-dual-wan":
+			hasMultiList = true
+		case obj.LogicalID == "traffic-guard:rule:r-block-dual-wan:ipv4:internet:out":
+			hasMultiOut = true
+			if !strings.HasPrefix(obj.Fields["out-interface-list"], "rb_ri_") || !strings.HasPrefix(obj.Fields["dst-address-list"], "!rb_loc_") {
+				t.Fatalf("unexpected multi custom-interface out guard: %+v", obj)
+			}
+		}
+	}
+	if !hasCGNATLocal || !hasSingleOut || !hasSingleIn || !hasMultiList || !hasMultiOut {
+		t.Fatalf("missing expected custom internet block objects: cgnat=%v singleOut=%v singleIn=%v multiList=%v multiOut=%v",
+			hasCGNATLocal, hasSingleOut, hasSingleIn, hasMultiList, hasMultiOut)
+	}
+
+	// Missing custom interface must produce an explicit blocker.
+	repo.routingRules = []RoutingRule{{
+		ID: "r-block-bad", Name: "无效出口阻断", Action: RuleActionBlock,
+		SourceScope:        &RoutingSourceScope{Kind: RoutingSourceIP},
+		Subject:            Subject{Mode: SubjectModeSelected, Prefixes: []string{"10.0.0.50/32"}},
+		TargetScope:        RuleTargetScopeInternet,
+		InternetInterfaces: []string{"pppoe-missing"},
+		Schedule:           accesscontrol.AlwaysSchedule(), Priority: 10, Enabled: true,
+	}}
+	badDesired, err := buildDesiredForDomainWithTargetScope(
+		context.Background(), repo, reader, nil,
+		func() []accesscontrol.Terminal { return nil },
+		func() accesscontrol.Scope { return scope },
+		nil, PolicyDomainRouting, nil,
+	)
+	if err != nil {
+		t.Fatalf("build bad custom interface desired: %v", err)
+	}
+	foundBlocker := false
+	for _, b := range badDesired.Blockers {
+		if b.Code == "traffic_rule_internet_interface_unavailable" {
+			foundBlocker = true
+		}
+	}
+	if !foundBlocker {
+		t.Fatalf("expected traffic_rule_internet_interface_unavailable blocker, got %+v", badDesired.Blockers)
 	}
 }

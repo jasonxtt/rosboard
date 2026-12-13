@@ -16,10 +16,19 @@ var internetRouteProplist = []string{
 	"routing-table", "distance", "active", "disabled", "dynamic",
 }
 
-type internetEgressDiscovery struct {
-	Egresses   map[string][]string
-	Issues     map[string]string
-	Candidates map[string][]accesscontrol.InternetEgressCandidate
+type InternetEgressDiscovery struct {
+	Egresses   map[string][]string                                `json:"egresses"`
+	Issues     map[string]string                                  `json:"issues"`
+	Candidates map[string][]accesscontrol.InternetEgressCandidate `json:"candidates"`
+}
+
+type internetEgressDiscovery = InternetEgressDiscovery
+
+// DiscoverInternetEgresses returns RouterOS default-route internet egress
+// interfaces and all selectable interface candidates for UI display and rule
+// customization.
+func DiscoverInternetEgresses(ctx context.Context, reader PolicyReader, scope accesscontrol.Scope) InternetEgressDiscovery {
+	return discoverInternetEgressesDetailed(ctx, reader, scope)
 }
 
 // discoverInternetEgresses derives the interfaces that can actually carry a

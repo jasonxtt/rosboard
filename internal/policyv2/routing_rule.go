@@ -57,6 +57,7 @@ type RoutingRule struct {
 	SourceScope           *RoutingSourceScope          `json:"sourceScope,omitempty"`
 	TargetScope           string                       `json:"targetScope"`
 	TargetListIDs         []string                     `json:"targetListIds"`
+	InternetInterfaces    []string                     `json:"internetInterfaces,omitempty"`
 	EgressID              string                       `json:"egressId"`
 	Schedule              accesscontrol.AccessSchedule `json:"schedule"`
 	Priority              int                          `json:"priority"`
@@ -105,6 +106,10 @@ func (rule RoutingRule) IsBlock() bool {
 
 func (rule RoutingRule) IsInternetTarget() bool {
 	return rule.EffectiveTargetScope() == RuleTargetScopeInternet
+}
+
+func (rule RoutingRule) HasCustomInternetInterfaces() bool {
+	return rule.IsBlock() && rule.IsInternetTarget() && len(rule.InternetInterfaces) > 0
 }
 
 func (rule RoutingRule) IsScheduled() bool {
@@ -186,11 +191,28 @@ func NormalizeRoutingRule(rule RoutingRule) (RoutingRule, error) {
 		}
 		rule.TargetListIDs = []string{}
 		rule.IncludeKeywordDomains = false
+		if rule.IsBlock() {
+			seenIfaces := make(map[string]bool, len(rule.InternetInterfaces))
+			ifaces := make([]string, 0, len(rule.InternetInterfaces))
+			for _, raw := range rule.InternetInterfaces {
+				name := strings.TrimSpace(raw)
+				if name == "" || seenIfaces[name] {
+					continue
+				}
+				seenIfaces[name] = true
+				ifaces = append(ifaces, name)
+			}
+			sort.Strings(ifaces)
+			rule.InternetInterfaces = ifaces
+		} else {
+			rule.InternetInterfaces = nil
+		}
 	case RuleTargetScopeTargets:
 		if len(targets) == 0 {
 			return RoutingRule{}, errors.New("目标列表规则至少需要一个目标列表")
 		}
 		rule.TargetListIDs = targets
+		rule.InternetInterfaces = nil
 	default:
 		return RoutingRule{}, fmt.Errorf("不支持的目标范围 %q（仅支持 targets 或 internet）", rule.TargetScope)
 	}

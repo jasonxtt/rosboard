@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS policy_v2_routing_rules (
     ingress_interface_lists_json TEXT NOT NULL DEFAULT '[]',
     ingress_interfaces_json TEXT NOT NULL DEFAULT '[]',
     target_scope TEXT NOT NULL DEFAULT 'targets',
+    internet_interfaces_json TEXT NOT NULL DEFAULT '[]',
     schedule_json TEXT NOT NULL DEFAULT '{"mode":"always","windows":[]}',
     priority INTEGER NOT NULL,
     enabled INTEGER NOT NULL,
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS policy_v2_routing_rule_prefixes (
 		{`ALTER TABLE policy_v2_routing_rules ADD COLUMN include_keyword_domains INTEGER NOT NULL DEFAULT 0`, "keyword option"},
 		{`ALTER TABLE policy_v2_routing_rules ADD COLUMN action TEXT NOT NULL DEFAULT 'egress'`, "action"},
 		{`ALTER TABLE policy_v2_routing_rules ADD COLUMN target_scope TEXT NOT NULL DEFAULT 'targets'`, "target scope"},
+		{`ALTER TABLE policy_v2_routing_rules ADD COLUMN internet_interfaces_json TEXT NOT NULL DEFAULT '[]'`, "internet interfaces"},
 		{`ALTER TABLE policy_v2_routing_rules ADD COLUMN schedule_json TEXT NOT NULL DEFAULT '{"mode":"always","windows":[]}'`, "schedule"},
 	} {
 		if _, err := s.db.Exec(migration.sql); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
@@ -149,6 +151,7 @@ func (s *Store) ensureRoutingRulesNullableEgressID() error {
     ingress_interface_lists_json TEXT NOT NULL DEFAULT '[]',
     ingress_interfaces_json TEXT NOT NULL DEFAULT '[]',
     target_scope TEXT NOT NULL DEFAULT 'targets',
+    internet_interfaces_json TEXT NOT NULL DEFAULT '[]',
     schedule_json TEXT NOT NULL DEFAULT '{"mode":"always","windows":[]}',
     priority INTEGER NOT NULL,
     enabled INTEGER NOT NULL,
@@ -157,12 +160,13 @@ func (s *Store) ensureRoutingRulesNullableEgressID() error {
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 )`,
-		`INSERT INTO policy_v2_routing_rules_new (id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at)
+		`INSERT INTO policy_v2_routing_rules_new (id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, internet_interfaces_json, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at)
 SELECT id, name,
     CASE WHEN trim(action) = '' THEN 'egress' ELSE action END,
     CASE WHEN trim(egress_id) = '' THEN NULL ELSE egress_id END,
     subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json,
     CASE WHEN trim(target_scope) = '' THEN 'targets' ELSE target_scope END,
+    CASE WHEN trim(internet_interfaces_json) = '' THEN '[]' ELSE internet_interfaces_json END,
     CASE WHEN trim(schedule_json) = '' THEN '{"mode":"always","windows":[]}' ELSE schedule_json END,
     priority, enabled, include_keyword_domains, revision, created_at, updated_at
 FROM policy_v2_routing_rules`,
@@ -699,7 +703,7 @@ func (r *PolicyRepository) ListRoutingRules(ctx context.Context) ([]policyv2.Rou
 	if err := r.EnsureRoutingRulesMigrated(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := r.store.db.QueryContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules ORDER BY priority, name, id`)
+	rows, err := r.store.db.QueryContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, internet_interfaces_json, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules ORDER BY priority, name, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list routing rules: %w", err)
 	}
@@ -708,14 +712,15 @@ func (r *PolicyRepository) ListRoutingRules(ctx context.Context) ([]policyv2.Rou
 		var rule policyv2.RoutingRule
 		var enabled, includeKeywordDomains int
 		var egressID, sourceScopeJSON sql.NullString
-		var ingressLists, ingressInterfaces, scheduleJSON string
+		var ingressLists, ingressInterfaces, internetInterfacesJSON, scheduleJSON string
 		var createdAt, updatedAt int64
-		if err := rows.Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &internetInterfacesJSON, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan routing rule: %w", err)
 		}
 		rule.Action = rule.EffectiveAction()
 		rule.TargetScope = rule.EffectiveTargetScope()
+		rule.InternetInterfaces = decodeStringSlice(internetInterfacesJSON)
 		rule.EgressID = egressID.String
 		rule.Schedule = decodeRuleSchedule(scheduleJSON)
 		rule.SourceScope, err = decodeRoutingSourceScope(sourceScopeJSON)
@@ -761,9 +766,9 @@ func (r *PolicyRepository) GetRoutingRule(ctx context.Context, id string) (polic
 	var rule policyv2.RoutingRule
 	var enabled, includeKeywordDomains int
 	var egressID, sourceScopeJSON sql.NullString
-	var ingressLists, ingressInterfaces, scheduleJSON string
+	var ingressLists, ingressInterfaces, internetInterfacesJSON, scheduleJSON string
 	var createdAt, updatedAt int64
-	err := r.store.db.QueryRowContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules WHERE id = ?`, id).Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt)
+	err := r.store.db.QueryRowContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, internet_interfaces_json, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules WHERE id = ?`, id).Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &internetInterfacesJSON, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return policyv2.RoutingRule{}, policyv2.ErrRoutingRuleNotFound
 	}
@@ -772,6 +777,7 @@ func (r *PolicyRepository) GetRoutingRule(ctx context.Context, id string) (polic
 	}
 	rule.Action = rule.EffectiveAction()
 	rule.TargetScope = rule.EffectiveTargetScope()
+	rule.InternetInterfaces = decodeStringSlice(internetInterfacesJSON)
 	rule.EgressID = egressID.String
 	rule.Schedule = decodeRuleSchedule(scheduleJSON)
 	rule.Enabled = enabled != 0
@@ -879,7 +885,8 @@ func (r *PolicyRepository) SaveRoutingRule(ctx context.Context, value policyv2.R
 	if err != nil {
 		return policyv2.RoutingRule{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_v2_routing_rules (id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, action=excluded.action, egress_id=excluded.egress_id, subject_mode=excluded.subject_mode, source_scope_json=excluded.source_scope_json, ingress_interface_lists_json=excluded.ingress_interface_lists_json, ingress_interfaces_json=excluded.ingress_interfaces_json, target_scope=excluded.target_scope, schedule_json=excluded.schedule_json, priority=excluded.priority, enabled=excluded.enabled, include_keyword_domains=excluded.include_keyword_domains, revision=excluded.revision, updated_at=excluded.updated_at`, value.ID, value.Name, value.EffectiveAction(), nullableText(value.EgressID), value.Subject.Mode, sourceScopeJSON, string(ingressLists), string(ingressInterfaces), value.EffectiveTargetScope(), scheduleJSON, value.Priority, boolToInt(value.Enabled), boolToInt(value.IncludeKeywordDomains), value.Revision, unixTime(value.CreatedAt), unixTime(value.UpdatedAt)); err != nil {
+	internetInterfacesJSON, _ := json.Marshal(nonNilStrings(value.InternetInterfaces))
+	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_v2_routing_rules (id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, internet_interfaces_json, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, action=excluded.action, egress_id=excluded.egress_id, subject_mode=excluded.subject_mode, source_scope_json=excluded.source_scope_json, ingress_interface_lists_json=excluded.ingress_interface_lists_json, ingress_interfaces_json=excluded.ingress_interfaces_json, target_scope=excluded.target_scope, internet_interfaces_json=excluded.internet_interfaces_json, schedule_json=excluded.schedule_json, priority=excluded.priority, enabled=excluded.enabled, include_keyword_domains=excluded.include_keyword_domains, revision=excluded.revision, updated_at=excluded.updated_at`, value.ID, value.Name, value.EffectiveAction(), nullableText(value.EgressID), value.Subject.Mode, sourceScopeJSON, string(ingressLists), string(ingressInterfaces), value.EffectiveTargetScope(), string(internetInterfacesJSON), scheduleJSON, value.Priority, boolToInt(value.Enabled), boolToInt(value.IncludeKeywordDomains), value.Revision, unixTime(value.CreatedAt), unixTime(value.UpdatedAt)); err != nil {
 		return policyv2.RoutingRule{}, fmt.Errorf("save routing rule: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_v2_routing_rule_targets WHERE rule_id = ?`, value.ID); err != nil {
@@ -1111,9 +1118,9 @@ func loadRoutingRuleSourceStateTx(ctx context.Context, tx *sql.Tx, ruleID string
 	var rule policyv2.RoutingRule
 	var enabled, includeKeywordDomains int
 	var egressID, sourceScopeJSON sql.NullString
-	var ingressLists, ingressInterfaces, scheduleJSON string
+	var ingressLists, ingressInterfaces, internetInterfacesJSON, scheduleJSON string
 	var createdAt, updatedAt int64
-	err := tx.QueryRowContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules WHERE id = ?`, ruleID).Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt)
+	err := tx.QueryRowContext(ctx, `SELECT id, name, action, egress_id, subject_mode, source_scope_json, ingress_interface_lists_json, ingress_interfaces_json, target_scope, internet_interfaces_json, schedule_json, priority, enabled, include_keyword_domains, revision, created_at, updated_at FROM policy_v2_routing_rules WHERE id = ?`, ruleID).Scan(&rule.ID, &rule.Name, &rule.Action, &egressID, &rule.Subject.Mode, &sourceScopeJSON, &ingressLists, &ingressInterfaces, &rule.TargetScope, &internetInterfacesJSON, &scheduleJSON, &rule.Priority, &enabled, &includeKeywordDomains, &rule.Revision, &createdAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1122,6 +1129,7 @@ func loadRoutingRuleSourceStateTx(ctx context.Context, tx *sql.Tx, ruleID string
 	}
 	rule.Action = rule.EffectiveAction()
 	rule.TargetScope = rule.EffectiveTargetScope()
+	rule.InternetInterfaces = decodeStringSlice(internetInterfacesJSON)
 	rule.EgressID = egressID.String
 	rule.Schedule = decodeRuleSchedule(scheduleJSON)
 	rule.Enabled = enabled != 0

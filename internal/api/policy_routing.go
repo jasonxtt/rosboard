@@ -450,6 +450,12 @@ func (s *Server) servePolicyDiscoverySnapshot(writer http.ResponseWriter, reques
 		writePolicyJSON(writer, http.StatusOK, unavailablePolicyDiscoverySnapshot(device.device.ID, err.Error()))
 		return
 	}
+	var scope accesscontrol.Scope
+	if applier.Scope != nil {
+		scope = applier.Scope()
+	}
+	internetDiscovery := policyv2.DiscoverInternetEgresses(request.Context(), applier.Reader, scope)
+	result.InternetEgresses = &internetDiscovery
 	writePolicyJSON(writer, http.StatusOK, result)
 }
 

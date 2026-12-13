@@ -120,7 +120,14 @@ function ruleSourceNodes(rule: RoutingRule, terminalByID: Map<string, PolicyTerm
 
 function ruleTargetNodes(rule: RoutingRule, targetByID: Map<string, TargetList>): FlowNode[] {
   if (rule.targetScope === 'internet' || !rule.targetListIds.length) {
-    return [{ label: '整个互联网', cap: '排除内网' }]
+    if (ruleActionOf(rule) === 'block' && rule.internetInterfaces && rule.internetInterfaces.length > 0) {
+      const cap =
+        rule.internetInterfaces.length <= 2
+          ? `仅阻断 ${rule.internetInterfaces.join('、')}`
+          : `仅阻断 ${rule.internetInterfaces.length} 个出口`
+      return [{ label: '整个互联网', cap }]
+    }
+    return [{ label: '整个互联网', cap: '排除私网' }]
   }
   return rule.targetListIds.map((id) => {
     const target = targetByID.get(id)
@@ -248,7 +255,10 @@ export default function TrafficRulesPage() {
       if (actionFilter !== 'all' && ruleActionOf(rule) !== actionFilter) return false
       if (!keyword) return true
       const egressName = rule.egressId ? egressByID.get(rule.egressId)?.name ?? '' : ''
-      const targets = rule.targetListIds.map((id) => targetByID.get(id)?.name ?? id).join(' ')
+      const targets = [
+        ...rule.targetListIds.map((id) => targetByID.get(id)?.name ?? id),
+        ...(rule.internetInterfaces ?? []),
+      ].join(' ')
       const sources = [
         ...(rule.sourceScope?.interfaces ?? []),
         ...(rule.sourceScope?.interfaceLists ?? []),
