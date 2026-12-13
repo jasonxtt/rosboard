@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type DragEvent } from 'react'
+import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { errorMessage } from '../lib/api'
 import { usePolling } from '../shell/usePolling'
 import { useShell } from '../shell/useShell'
@@ -11,7 +12,6 @@ import { SearchInput } from '../ui/SearchInput'
 import { SegTabs } from '../ui/SegTabs'
 import { Skeleton } from '../ui/Skeleton'
 import { Toggle } from '../ui/Toggle'
-import { Tooltip } from '../ui/Tooltip'
 import { toast } from '../ui/toastStore'
 import {
   deleteRoutingRule,
@@ -84,7 +84,7 @@ function ruleSourcePills(rule: RoutingRule, terminalByID: Map<string, PolicyTerm
         key: 'ex-many',
         label: `排除 ${exclusions.length} 个网段`,
         muted: true,
-        tip: `排除来源：${exclusions.join('、')}`,
+        tip: `排除来源：\n${exclusions.join('\n')}`,
       })
     }
     return pills
@@ -109,7 +109,7 @@ function ruleSourcePills(rule: RoutingRule, terminalByID: Map<string, PolicyTerm
         key: 'ex-many',
         label: `排除 ${exclusions.length} 个网段`,
         muted: true,
-        tip: `排除来源：${exclusions.join('、')}`,
+        tip: `排除来源：\n${exclusions.join('\n')}`,
       })
     }
     return pills.length ? pills : [{ key: 'empty', label: '未选择接口', muted: true }]
@@ -198,6 +198,57 @@ function ruleTargetPills(rule: RoutingRule, targetByID: Map<string, TargetList>)
   })
 }
 
+function TableTooltip({ tip, children }: { tip: string; children: ReactNode }) {
+  const triggerRef = useRef<HTMLSpanElement | null>(null)
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null)
+
+  const open = () => {
+    const el = triggerRef.current
+    if (!el || typeof window === 'undefined') return
+    const rect = el.getBoundingClientRect()
+    const maxW = 280
+    const left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - maxW - 12))
+    const spaceAbove = rect.top
+    const spaceBelow = window.innerHeight - rect.bottom
+    if (spaceBelow >= 180 || spaceBelow >= spaceAbove) {
+      setPos({ left, top: rect.bottom + 8 })
+    } else {
+      setPos({ left, bottom: window.innerHeight - rect.top + 8 })
+    }
+  }
+
+  const close = () => setPos(null)
+
+  return (
+    <span
+      ref={triggerRef}
+      className="tr-tip-anchor"
+      onMouseEnter={open}
+      onMouseLeave={close}
+      onFocus={open}
+      onBlur={close}
+    >
+      {children}
+      {pos && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="tr-floating-tip"
+              role="tooltip"
+              style={{
+                left: `${pos.left}px`,
+                ...(pos.top !== undefined ? { top: `${pos.top}px` } : {}),
+                ...(pos.bottom !== undefined ? { bottom: `${pos.bottom}px` } : {}),
+              }}
+            >
+              {tip}
+            </div>,
+            document.body,
+          )
+        : null}
+    </span>
+  )
+}
+
 function CompactPillItem({ pill }: { pill: CompactPill }) {
   const node = (
     <span className={`tr-pill${pill.muted ? ' tr-pill-muted' : ''}`}>
@@ -205,7 +256,7 @@ function CompactPillItem({ pill }: { pill: CompactPill }) {
       {pill.cap ? <span className="tr-pill-cap">{pill.cap}</span> : null}
     </span>
   )
-  return pill.tip ? <Tooltip tip={pill.tip}>{node}</Tooltip> : node
+  return pill.tip ? <TableTooltip tip={pill.tip}>{node}</TableTooltip> : node
 }
 
 function egressFamilyLines(egress: Egress): string[] {
@@ -877,7 +928,7 @@ export default function TrafficRulesPage() {
                         {hasMetaChips ? (
                           <div className="tr-rule-meta">
                             {isScheduled && rule.schedule ? (
-                              <Tooltip
+                              <TableTooltip
                                 tip={
                                   action === 'block'
                                     ? '按周定时阻断：窗口内立即切断现有与新建连接'
@@ -885,7 +936,7 @@ export default function TrafficRulesPage() {
                                 }
                               >
                                 <span className="tr-meta-chip">⏱ {accessScheduleSummary(rule.schedule)}</span>
-                              </Tooltip>
+                              </TableTooltip>
                             ) : null}
                             {rule.includeKeywordDomains ? <span className="tr-meta-chip">含关键词</span> : null}
                           </div>
@@ -915,10 +966,10 @@ export default function TrafficRulesPage() {
                                 收起
                               </button>
                             ) : (
-                              <Tooltip
+                              <TableTooltip
                                 tip={hiddenTargets
-                                  .map((item) => (item.cap ? `${item.label} (${item.cap})` : item.label))
-                                  .join('、')}
+                                  .map((item) => (item.cap ? `${item.label}（${item.cap}）` : item.label))
+                                  .join('\n')}
                               >
                                 <button
                                   type="button"
@@ -928,7 +979,7 @@ export default function TrafficRulesPage() {
                                 >
                                   +{hiddenTargets.length} 项
                                 </button>
-                              </Tooltip>
+                              </TableTooltip>
                             )
                           ) : null}
                         </div>
@@ -947,18 +998,18 @@ export default function TrafficRulesPage() {
                           <div className="tr-action-stack">
                             <div className="tr-egress-head">
                               {egress?.name ? (
-                                <Tooltip tip={`出口：${egress.name}`}>
+                                <TableTooltip tip={`出口：${egress.name}`}>
                                   <span>
                                     <Badge tone="accent">指定出口</Badge>
                                   </span>
-                                </Tooltip>
+                                </TableTooltip>
                               ) : (
                                 <Badge tone="accent">指定出口</Badge>
                               )}
                               {showCustomEgressName && egress ? (
-                                <Tooltip tip={egress.name}>
+                                <TableTooltip tip={egress.name}>
                                   <span className="tr-egress-custom-name">{egress.name}</span>
-                                </Tooltip>
+                                </TableTooltip>
                               ) : null}
                               {!egress ? <span className="tr-egress-custom-name">未知出口</span> : null}
                             </div>
@@ -977,13 +1028,13 @@ export default function TrafficRulesPage() {
 
                       <td className="tr-status-cell">
                         {rule.issues && rule.issues.length > 0 ? (
-                          <Tooltip tip={rule.issues.join('；')}>
+                          <TableTooltip tip={rule.issues.join('\n')}>
                             <span>
                               <Badge tone={status.tone} dot>
                                 {status.label}
                               </Badge>
                             </span>
-                          </Tooltip>
+                          </TableTooltip>
                         ) : (
                           <Badge tone={status.tone} dot>
                             {status.label}
