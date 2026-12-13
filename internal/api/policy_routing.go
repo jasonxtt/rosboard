@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"rosboard/internal/accesscontrol"
 	"rosboard/internal/applicationpreset"
 	"rosboard/internal/config"
 	"rosboard/internal/policy"
@@ -21,6 +22,15 @@ import (
 	"rosboard/internal/routeros"
 	"rosboard/internal/store"
 )
+
+const unifiedTrafficRulesBoundary = "流量规则按自上而下的顺序命中即止：靠前的「指定出口」「默认路由（直连放行）」或「阻断」规则均优先于靠后的规则生效。域名与 IP 规则基于 RouterOS DNS/address-list 尽力匹配，并非 DPI；共享 CDN/IP、DoH/DoT 或代理可能绕过域名规则。选择「整个互联网」目标时会自动排除内网与本地接口，不阻断局域网互通。按周定时对「阻断」会立即切断现有与新建连接，对「指定出口 / 默认路由」仅作用于时段内的新建连接。"
+
+type unifiedTrafficRuleResponse struct {
+	policyv2.RoutingRule
+	Members []accessRuleMemberResponse `json:"members"`
+	Status  string                     `json:"status"`
+	Issues  []string                   `json:"issues"`
+}
 
 func isPolicyRoutingPath(path string) bool {
 	return path == "/api/policy-routing" || strings.HasPrefix(path, "/api/policy-routing/")
@@ -125,6 +135,7 @@ func (s *Server) servePolicyOverview(writer http.ResponseWriter, request *http.R
 		return
 	}
 	ctx := request.Context()
+	_ = device.repository.EnsureUnifiedTrafficRulesMigrated(ctx)
 	routingRules, _ := device.repository.ListRoutingRules(ctx)
 	if routingRules == nil {
 		routingRules = []policyv2.RoutingRule{}
@@ -138,6 +149,25 @@ func (s *Server) servePolicyOverview(writer http.ResponseWriter, request *http.R
 		targetLists = []policyv2.TargetList{}
 	}
 	state, _ := device.repository.GetDeviceState(ctx)
+	terminals := s.accessTerminals(device.device.ID)
+	terminalResponses := make([]accessTerminalResponse, 0, len(terminals))
+	for _, terminal := range terminals {
+		routingIPv4, routingIPv6 := policyv2.RoutingUsableTerminalAddresses(terminal)
+		terminalResponses = append(terminalResponses, accessTerminalResponse{
+			ID:           terminal.ID,
+			DisplayName:  terminal.DisplayName,
+			MACAddress:   terminal.MACAddress,
+			IPv4:         nonNilStrings(terminal.IPv4),
+			IPv6:         nonNilStrings(terminal.IPv6),
+			RoutingIPv4:  nonNilStrings(routingIPv4),
+			RoutingIPv6:  nonNilStrings(routingIPv6),
+			AutoEligible: accesscontrol.IsReliableMAC(terminal.MACAddress) && hasObservedAddress(terminal),
+		})
+	}
+	enrichedRules := make([]unifiedTrafficRuleResponse, 0, len(routingRules))
+	for _, rule := range routingRules {
+		enrichedRules = append(enrichedRules, buildUnifiedTrafficRuleResponse(rule, terminals, state, egresses, targetLists))
+	}
 	setupState := s.policySetupState(device.device)
 	account := map[string]any{"username": device.device.RouterOS.Username, "permission": "unknown", "writeAccess": false}
 	if setupState == "ready" {
@@ -185,13 +215,140 @@ func (s *Server) servePolicyOverview(writer http.ResponseWriter, request *http.R
 		"trafficIngress": decodeJSONObject(state.TrafficIngress),
 		"egresses":       egressResult,
 		"targetLists":    targetLists,
-		"rules":          routingRules,
+		"terminals":      terminalResponses,
+		"rules":          enrichedRules,
 		"activeJobs":     activePolicyJobs(state.Job),
 		"pendingJobs":    []any{},
-		"health":         policyV2Health(state.Job),
-		"drift":          map[string]any{"state": "", "items": []any{}},
-		"applied":        state.Applied(),
+		"job":            state.Job,
+		"state": map[string]any{
+			"desiredRevision": state.DesiredRevision,
+			"appliedRevision": state.AppliedRevision,
+			"applied":         state.Applied(),
+		},
+		"health":   policyV2Health(state.Job),
+		"drift":    map[string]any{"state": "", "items": []any{}},
+		"applied":  state.Applied(),
+		"boundary": unifiedTrafficRulesBoundary,
 	})
+}
+
+func buildUnifiedTrafficRuleResponse(
+	rule policyv2.RoutingRule,
+	terminals []accesscontrol.Terminal,
+	state policyv2.DeviceState,
+	egresses []policyv2.Egress,
+	targetLists []policyv2.TargetList,
+) unifiedTrafficRuleResponse {
+	rule.Action = rule.EffectiveAction()
+	rule.TargetScope = rule.EffectiveTargetScope()
+	if strings.TrimSpace(rule.Schedule.Mode) == "" {
+		rule.Schedule = accesscontrol.AlwaysSchedule()
+	}
+	if rule.TargetListIDs == nil {
+		rule.TargetListIDs = []string{}
+	}
+
+	ruleMembers := make([]accesscontrol.RuleMember, 0, len(rule.Subject.Members))
+	for _, member := range rule.Subject.Members {
+		ruleMembers = append(ruleMembers, accesscontrol.RuleMember{
+			RuleID:     rule.ID,
+			TerminalID: member.TerminalID,
+			Binding:    member.Binding,
+			AnchorMAC:  member.AnchorMAC,
+			PinnedIPv4: member.PinnedIPv4,
+			PinnedIPv6: member.PinnedIPv6,
+			LastIPv4:   member.LastIPv4,
+			LastIPv6:   member.LastIPv6,
+		})
+	}
+	evaluations := accesscontrol.EvaluateMembers(ruleMembers, terminals)
+	evalByTerminal := make(map[string]accesscontrol.MemberEvaluation, len(evaluations))
+	for _, evaluation := range evaluations {
+		evalByTerminal[evaluation.Member.TerminalID] = evaluation
+	}
+	memberResponses := make([]accessRuleMemberResponse, 0, len(ruleMembers))
+	issues := make([]string, 0)
+	monitorDrift := false
+	for _, member := range ruleMembers {
+		evaluation := evalByTerminal[member.TerminalID]
+		if evaluation.State != accesscontrol.MemberResolved && strings.TrimSpace(evaluation.Reason) != "" {
+			issues = append(issues, evaluation.Reason)
+		}
+		if member.Binding == accesscontrol.BindingAuto && accesscontrol.IsReliableMAC(member.AnchorMAC) &&
+			(!sameAccessAddresses(evaluation.IPv4, evaluation.Member.LastIPv4) || !sameAccessAddresses(evaluation.IPv6, evaluation.Member.LastIPv6)) {
+			monitorDrift = true
+		}
+		memberResponses = append(memberResponses, accessRuleMemberResponse{
+			TerminalID: member.TerminalID,
+			Binding:    member.Binding,
+			State:      evaluation.State,
+			IPv4:       nonNilStrings(evaluation.IPv4),
+			IPv6:       nonNilStrings(evaluation.IPv6),
+			Reason:     evaluation.Reason,
+		})
+	}
+	if rule.TargetScope == policyv2.RuleTargetScopeTargets {
+		issues = append(issues, accessRuleTargetIssues(accesscontrol.AccessRule{
+			TargetScope:   accesscontrol.TargetScopeTargets,
+			TargetListIDs: rule.TargetListIDs,
+		}, targetLists)...)
+	}
+	if rule.UsesEgress() {
+		foundEgress := false
+		for _, egress := range egresses {
+			if egress.ID != rule.EgressID {
+				continue
+			}
+			foundEgress = true
+			if egress.PendingDeletion {
+				issues = append(issues, fmt.Sprintf("出口「%s」处于待删除状态", egress.Name))
+			} else if !egress.Enabled {
+				issues = append(issues, fmt.Sprintf("出口「%s」已停用", egress.Name))
+			}
+			break
+		}
+		if !foundEgress && strings.TrimSpace(rule.EgressID) != "" {
+			issues = append(issues, "绑定的策略出口不存在")
+		}
+	}
+
+	status := unifiedTrafficRuleStatus(rule, state, memberResponses, monitorDrift, issues)
+	return unifiedTrafficRuleResponse{
+		RoutingRule: rule,
+		Members:     memberResponses,
+		Status:      status,
+		Issues:      issues,
+	}
+}
+
+func unifiedTrafficRuleStatus(
+	rule policyv2.RoutingRule,
+	state policyv2.DeviceState,
+	members []accessRuleMemberResponse,
+	monitorDrift bool,
+	issues []string,
+) string {
+	if !rule.Enabled {
+		return "disabled"
+	}
+	switch state.Job.State {
+	case "queued", "staging", "verifying", "follow_up":
+		return "applying"
+	case "failed":
+		return "failed"
+	}
+	if !state.Applied() || monitorDrift {
+		return "pending"
+	}
+	for _, member := range members {
+		if member.State != accesscontrol.MemberResolved {
+			return "degraded"
+		}
+	}
+	if len(issues) > 0 {
+		return "degraded"
+	}
+	return "applied"
 }
 
 // ---- Discovery ----
@@ -721,6 +878,7 @@ type policyPlanProposalPayload struct {
 	Egress                   *policyv2.Egress              `json:"egress"`
 	TrafficIngress           *policyv2.TrafficIngressScope `json:"trafficIngress"`
 	RoutingRule              *policyv2.RoutingRule         `json:"routingRule"`
+	RuleOrder                []string                      `json:"ruleOrder"`
 	PresetSelections         []policyPlanPresetSelection   `json:"presetSelections"`
 	includeKeywordDomainsSet bool
 }
@@ -750,18 +908,39 @@ func (s *Server) preparePolicyPlanProposal(ctx context.Context, device policyDev
 	if payload == nil {
 		return nil, nil
 	}
-	proposal := &policyv2.PolicyProposal{Egress: payload.Egress, TrafficIngress: payload.TrafficIngress, RoutingRule: payload.RoutingRule}
+	proposal := &policyv2.PolicyProposal{
+		Egress:         payload.Egress,
+		TrafficIngress: payload.TrafficIngress,
+		RoutingRule:    payload.RoutingRule,
+	}
+	if len(payload.RuleOrder) > 0 {
+		order := make([]string, 0, len(payload.RuleOrder))
+		for _, id := range payload.RuleOrder {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				order = append(order, trimmed)
+			}
+		}
+		proposal.RuleOrder = order
+	}
+	ruleUsesEgress := true
 	currentEgressID := ""
 	var existingRoutingRule *policyv2.RoutingRule
 	if payload.RoutingRule != nil {
-		currentEgressID = strings.TrimSpace(payload.RoutingRule.EgressID)
+		ruleUsesEgress = payload.RoutingRule.UsesEgress()
+		if ruleUsesEgress {
+			currentEgressID = strings.TrimSpace(payload.RoutingRule.EgressID)
+		}
 		if existingRule, err := device.repository.GetRoutingRule(ctx, payload.RoutingRule.ID); err == nil {
 			existingRoutingRule = &existingRule
-			if currentEgressID == "" {
+			if ruleUsesEgress && currentEgressID == "" {
 				currentEgressID = existingRule.EgressID
 			}
 		} else if !errors.Is(err, policyv2.ErrRoutingRuleNotFound) {
 			return nil, err
+		}
+		if !ruleUsesEgress {
+			proposal.Egress = nil
+			currentEgressID = ""
 		}
 	}
 	boundEgressID := currentEgressID
@@ -857,13 +1036,18 @@ func (s *Server) preparePolicyPlanProposal(ctx context.Context, device policyDev
 		if rule.ID == "" {
 			rule.ID = uuid.NewString()
 		}
-		if payload.Egress != nil {
+		if !rule.UsesEgress() {
+			rule.EgressID = ""
+		} else if payload.Egress != nil {
 			// ResolvePolicyEgress may have selected an equivalent existing exit or
 			// allocated a Copy-on-Write exit. The rule must follow that result even
 			// when the draft carried the previous Egress ID.
 			rule.EgressID = boundEgressID
 		} else if rule.EgressID == "" {
 			rule.EgressID = boundEgressID
+		}
+		if rule.IsInternetTarget() {
+			rule.TargetListIDs = nil
 		}
 		canonicalSourceCompatibilityWrite := rule.SourceScope == nil && existingRoutingRule != nil && existingRoutingRule.SourceScope != nil
 		if policyv2.RoutingSourceUsesSubjectPayload(rule.SourceScope) && !canonicalSourceCompatibilityWrite {
@@ -885,9 +1069,11 @@ func (s *Server) preparePolicyPlanProposal(ctx context.Context, device policyDev
 		}
 		proposal.RoutingRule = &rule
 	}
-	for _, selection := range payload.PresetSelections {
-		if err := s.appendProposedPresetTargets(ctx, device, selection, proposal); err != nil {
-			return nil, err
+	if proposal.RoutingRule == nil || !proposal.RoutingRule.IsInternetTarget() {
+		for _, selection := range payload.PresetSelections {
+			if err := s.appendProposedPresetTargets(ctx, device, selection, proposal); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if proposal.Empty() {
@@ -997,6 +1183,7 @@ func (s *Server) servePolicyPlans(writer http.ResponseWriter, request *http.Requ
 			writePolicyJson(writer, http.StatusBadRequest, map[string]any{"code": "invalid_body", "error": err.Error()})
 			return
 		}
+		_ = device.repository.EnsureUnifiedTrafficRulesMigrated(request.Context())
 		proposal, err := s.preparePolicyPlanProposal(request.Context(), device, payload.Proposal)
 		if err != nil {
 			status, code := policyPlanProposalError(err)

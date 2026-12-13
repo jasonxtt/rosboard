@@ -1488,6 +1488,12 @@ func SourceAutoApplyEligible(ctx context.Context, repository Repository, source 
 							if targetID != source.ID {
 								continue
 							}
+							if !rule.UsesEgress() {
+								if rule.Enabled {
+									return true
+								}
+								continue
+							}
 							egress, egressErr := repository.GetEgress(ctx, rule.EgressID)
 							if egressErr == nil && egress.Enabled && !egress.PendingDeletion {
 								return true
@@ -1503,6 +1509,9 @@ func SourceAutoApplyEligible(ctx context.Context, repository Repository, source 
 		if err == nil && egress.Enabled && !egress.PendingDeletion {
 			return true
 		}
+	}
+	if isUnifiedTrafficRulesRepo(ctx, repository) {
+		return false
 	}
 	for _, accessRepository := range accessRepositories {
 		if accessRepository == nil {

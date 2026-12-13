@@ -481,6 +481,9 @@ func buildRoutingDesiredWithOptions(
 		}
 		matchedAnyFamily := false
 		for _, family := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
+			if !rule.IsInternetTarget() && len(unifiedRuleTargetsForFamily(rule, sharedTargets, family)) == 0 {
+				continue
+			}
 			addRule := func(logicalID string, menu routeros.MutationMenu, phase string, fields map[string]string) {
 				label := "流量规则来源 · " + cleanReadableLabel(displayName(rule.Name, rule.ID)) + " · " + routingFamilyLabel(string(family))
 				add(logicalID, menu, phase, label, fields)
