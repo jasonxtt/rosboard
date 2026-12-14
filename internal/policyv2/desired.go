@@ -88,6 +88,12 @@ func buildDesiredForDomain(ctx context.Context, repository Repository, reader Po
 func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Repository, reader PolicyReader, accessRepository accesscontrol.Repository, terminalResolver TerminalResolver, scopeResolver ScopeResolver, selectedInternetEgresses map[string][]string, domain PolicyDomain, targetScope map[string]bool) (DesiredResult, error) {
 	routingDomain := domain == PolicyDomainRouting || domain == PolicyDomainCombined
 	accessDomain := domain == PolicyDomainAccess || domain == PolicyDomainCombined
+	unifiedMigrated := false
+	if migrator, ok := repository.(UnifiedTrafficRulesMigrator); ok {
+		if migrated, err := migrator.UnifiedTrafficRulesMigrated(ctx); err == nil && migrated {
+			unifiedMigrated = true
+		}
+	}
 	managerID, err := repository.ManagerInstanceID(ctx)
 	if err != nil {
 		return DesiredResult{}, err
@@ -98,6 +104,11 @@ func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Reposi
 	if routingDomain && hasRoutingRepository {
 		if err := routingRepository.EnsureRoutingRulesMigrated(ctx); err != nil {
 			return DesiredResult{}, err
+		}
+		if migrator, ok := repository.(UnifiedTrafficRulesMigrator); ok {
+			if migrated, mErr := migrator.UnifiedTrafficRulesMigrated(ctx); mErr == nil && migrated {
+				unifiedMigrated = true
+			}
 		}
 		authority, err := routingRepository.RoutingAuthority(ctx)
 		if err != nil {
@@ -110,6 +121,12 @@ func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Reposi
 				return DesiredResult{}, err
 			}
 		}
+	}
+	if unifiedMigrated && routingDomain {
+		// Once legacy access_rules have migrated into unified traffic rules,
+		// the separate accesscontrol projection is retired to avoid duplicating
+		// migrated rules on RouterOS.
+		accessDomain = false
 	}
 	state := DeviceState{}
 	if routingDomain {
@@ -311,10 +328,14 @@ func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Reposi
 	if terminalResolver != nil {
 		terminals = terminalResolver()
 	}
+	scope := accesscontrol.Scope{}
+	if scopeResolver != nil {
+		scope = scopeResolver()
+	}
 	if routingDomain && routingRulesAuthoritative {
 		// Keep the global scope available for stable naming of a migrated rule
 		// that matches it, but do not use it as a runtime fallback.
-		if err := buildRoutingDesiredWithTargetScope(ctx, &result, addWithLabel, repository, reader, managerID, repository.DeviceID(), ingress, false, egresses, sources, routingRules, terminals, targetScope); err != nil {
+		if err := buildRoutingDesiredWithOptions(ctx, &result, addWithLabel, repository, reader, managerID, repository.DeviceID(), ingress, false, egresses, sources, routingRules, terminals, scope, selectedInternetEgresses, targetScope); err != nil {
 			return DesiredResult{}, err
 		}
 	}
@@ -464,13 +485,9 @@ func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Reposi
 		}
 	}
 
-	scope := accesscontrol.Scope{}
-	if scopeResolver != nil {
-		scope = scopeResolver()
-	}
 	internetEgresses := map[string][]string{}
 	internetEgressIssues := map[string]string{}
-	if hasInternetAccessRules(accessRules) {
+	if accessDomain && hasInternetAccessRules(accessRules) {
 		discovery := discoverInternetEgressesDetailed(ctx, reader, scope)
 		internetEgresses, internetEgressIssues = discovery.Egresses, discovery.Issues
 		result.InternetEgressCandidates = discovery.Candidates

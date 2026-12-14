@@ -73,6 +73,12 @@ type DomainApplyJobStateRepository interface {
 	CommitAccessApplyWithJobState(context.Context, int64, string, ApplyJob, []accesscontrol.MemberResolution, []TargetVersionPromotion, bool) error
 }
 
+// UnifiedApplyRepository commits a unified traffic-rules apply together with
+// any confirmed auto-follow member IP resolutions in one SQLite transaction.
+type UnifiedApplyRepository interface {
+	CommitUnifiedApplyWithJobState(context.Context, int64, string, ApplyJob, []accesscontrol.MemberResolution, []TargetVersionPromotion, bool) error
+}
+
 type TargetConsumerDomainRepository interface {
 	TargetConsumerDomains(context.Context, string) (TargetConsumerDomains, error)
 }

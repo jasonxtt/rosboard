@@ -68,8 +68,9 @@ const (
 // fingerprint, so the UI cannot combine a legacy discovery from one topology
 // read with source facts from another.
 type PolicyDiscoverySnapshot struct {
-	Discovery       Discovery               `json:"discovery"`
-	SourceSelectors SourceSelectorDiscovery `json:"sourceSelectors"`
+	Discovery        Discovery                `json:"discovery"`
+	SourceSelectors  SourceSelectorDiscovery  `json:"sourceSelectors"`
+	InternetEgresses *InternetEgressDiscovery `json:"internetEgresses,omitempty"`
 }
 
 // SourceSelectors reads the authoritative RouterOS selector facts without

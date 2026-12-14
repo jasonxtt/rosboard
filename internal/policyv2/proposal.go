@@ -28,9 +28,11 @@ type PolicyProposal struct {
 	Egress              *Egress              `json:"egress,omitempty"`
 	TrafficIngress      *TrafficIngressScope `json:"trafficIngress,omitempty"`
 	RoutingRule         *RoutingRule         `json:"routingRule,omitempty"`
+	RuleOrder           []string             `json:"ruleOrder,omitempty"`
 	TargetLists         []ProposedTargetList `json:"targetLists,omitempty"`
 	EgressRevisions     map[string]int64     `json:"egressRevisions,omitempty"`
 	TargetListRevisions map[string]int64     `json:"targetListRevisions,omitempty"`
+	RuleRevisions       map[string]int64     `json:"ruleRevisions,omitempty"`
 }
 
 // ProposalCommitter is implemented by the durable policy repository. The
@@ -42,7 +44,7 @@ type ProposalCommitter interface {
 }
 
 func (proposal PolicyProposal) Empty() bool {
-	return proposal.Egress == nil && proposal.TrafficIngress == nil && proposal.RoutingRule == nil && len(proposal.TargetLists) == 0
+	return proposal.Egress == nil && proposal.TrafficIngress == nil && proposal.RoutingRule == nil && len(proposal.RuleOrder) == 0 && len(proposal.TargetLists) == 0
 }
 
 func ProposalHash(proposal PolicyProposal) (string, error) {
@@ -90,6 +92,9 @@ func CaptureProposalDependencies(ctx context.Context, repository Repository, pro
 	}
 	if proposal.TargetListRevisions == nil {
 		proposal.TargetListRevisions = make(map[string]int64)
+	}
+	if proposal.RuleRevisions == nil {
+		proposal.RuleRevisions = make(map[string]int64)
 	}
 	addEgress := func(id string) error {
 		id = strings.TrimSpace(id)
@@ -147,6 +152,19 @@ func CaptureProposalDependencies(ctx context.Context, repository Repository, pro
 			return err
 		}
 	}
+	if len(proposal.RuleOrder) > 0 {
+		if routingRepo, ok := repository.(RoutingRuleRepository); ok {
+			rules, err := routingRepo.ListRoutingRules(ctx)
+			if err != nil {
+				return err
+			}
+			for _, rule := range rules {
+				if _, exists := proposal.RuleRevisions[rule.ID]; !exists {
+					proposal.RuleRevisions[rule.ID] = rule.Revision
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -163,6 +181,16 @@ func ValidateProposalDependencies(ctx context.Context, repository Repository, pr
 		source, err := repository.GetSource(ctx, id)
 		if err != nil || source.Revision != expectedRevision {
 			return ErrRevisionStale
+		}
+	}
+	if len(proposal.RuleRevisions) > 0 {
+		if routingRepo, ok := repository.(RoutingRuleRepository); ok {
+			for id, expectedRevision := range proposal.RuleRevisions {
+				rule, err := routingRepo.GetRoutingRule(ctx, id)
+				if err != nil || rule.Revision != expectedRevision {
+					return ErrRevisionStale
+				}
+			}
 		}
 	}
 	return nil
@@ -258,7 +286,41 @@ func newProposalRepository(ctx context.Context, repository Repository, proposal 
 		result.authority = RoutingRuleAuthorityV1
 		result.routingRules = replaceRoutingRule(result.routingRules, *proposal.RoutingRule)
 	}
+	if len(proposal.RuleOrder) > 0 {
+		reordered, reorderErr := ApplyRuleOrder(result.routingRules, proposal.RuleOrder)
+		if reorderErr != nil {
+			return nil, reorderErr
+		}
+		result.routingEnabled = true
+		result.authority = RoutingRuleAuthorityV1
+		result.routingRules = reordered
+	}
 	return result, nil
+}
+
+// ApplyRuleOrder validates that ruleOrder is an exact permutation of rules and
+// assigns strictly ascending normalized priorities (10, 20, 30, ...).
+func ApplyRuleOrder(rules []RoutingRule, ruleOrder []string) ([]RoutingRule, error) {
+	if len(ruleOrder) != len(rules) {
+		return nil, errors.New("规则排序列表与当前规则数量不一致，请刷新后重试")
+	}
+	byID := make(map[string]RoutingRule, len(rules))
+	for _, rule := range rules {
+		byID[rule.ID] = rule
+	}
+	seen := make(map[string]bool, len(ruleOrder))
+	ordered := make([]RoutingRule, 0, len(ruleOrder))
+	for index, rawID := range ruleOrder {
+		id := strings.TrimSpace(rawID)
+		rule, ok := byID[id]
+		if !ok || seen[id] {
+			return nil, errors.New("规则排序列表包含未知或重复的规则 ID，请刷新后重试")
+		}
+		seen[id] = true
+		rule.Priority = (index + 1) * 10
+		ordered = append(ordered, rule)
+	}
+	return ordered, nil
 }
 
 func replaceEgress(egresses []Egress, replacement Egress) []Egress {
@@ -352,6 +414,17 @@ func (r *proposalRepository) EnsureRoutingRulesMigrated(context.Context) error {
 	// on this overlay. Normal non-proposal plans retain the existing migration
 	// path.
 	return nil
+}
+
+func (r *proposalRepository) EnsureUnifiedTrafficRulesMigrated(context.Context) error {
+	return nil
+}
+
+func (r *proposalRepository) UnifiedTrafficRulesMigrated(ctx context.Context) (bool, error) {
+	if migrator, ok := r.Repository.(UnifiedTrafficRulesMigrator); ok {
+		return migrator.UnifiedTrafficRulesMigrated(ctx)
+	}
+	return false, nil
 }
 
 func (r *proposalRepository) RoutingAuthority(ctx context.Context) (string, error) {

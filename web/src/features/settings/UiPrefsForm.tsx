@@ -1,4 +1,4 @@
-import { VIEW_TITLES, type View } from '../../shell/views'
+import { canonicalView, LEGACY_REDIRECT_VIEWS, VIEW_TITLES, type View } from '../../shell/views'
 import { UI_OPTIONS, isUiVariant, switchUi, savePanelRecord, type UiVariant } from '../../uiPreference'
 import { useState } from 'react'
 import { Button, Field, SegTabs, Select, toast } from '../../ui'
@@ -79,9 +79,11 @@ export function UiPrefsForm() {
         </Field>
         <Field label="默认打开页面" hint="进入面板时首先显示的页面">
           <Select
-            value={prefs.landingView}
+            value={canonicalView(prefs.landingView)}
             onChange={(value) => setPrefs((current) => ({ ...current, landingView: value as LandingView }))}
-            options={(Object.keys(VIEW_TITLES) as View[]).map((value) => ({ value, label: VIEW_TITLES[value] }))}
+            options={(Object.keys(VIEW_TITLES) as View[])
+              .filter((value) => !LEGACY_REDIRECT_VIEWS.has(value))
+              .map((value) => ({ value, label: VIEW_TITLES[value] }))}
             ariaLabel="默认打开页面"
           />
         </Field>

@@ -166,11 +166,8 @@ function ManagedOnlyRow({ device, onOpenView }: { device: FleetManagedDevice; on
           <Button size="sm" onClick={() => onOpenView(device.id, 'containers')}>
             容器管理
           </Button>
-          <Button size="sm" onClick={() => onOpenView(device.id, 'policy-routing')}>
-            策略路由
-          </Button>
-          <Button size="sm" onClick={() => onOpenView(device.id, 'access-control')}>
-            访问控制
+          <Button size="sm" onClick={() => onOpenView(device.id, 'traffic-rules')}>
+            流量规则
           </Button>
         </div>
       </div>

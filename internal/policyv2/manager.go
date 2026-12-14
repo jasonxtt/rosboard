@@ -317,7 +317,8 @@ func (m *Manager) GeneratePlanWithOptions(ctx context.Context, deviceID, kind st
 	if err != nil {
 		return PlanEnvelope{}, err
 	}
-	actual, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, domain, desired.crossDomainConstraints)
+	scanDomain := effectiveScanDomain(ctx, applier.Repo, domain)
+	actual, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, scanDomain, desired.crossDomainConstraints)
 	if err != nil {
 		return PlanEnvelope{}, err
 	}
@@ -545,6 +546,26 @@ func buildPlanDesired(ctx context.Context, applier *Applier, repository Reposito
 	return buildPlanDesiredWithAccessRepository(ctx, applier, repository, applier.Access, domain, internetEgresses, nil)
 }
 
+func isUnifiedTrafficRulesRepo(ctx context.Context, repo Repository) bool {
+	if migrator, ok := repo.(UnifiedTrafficRulesMigrator); ok {
+		if migrated, err := migrator.UnifiedTrafficRulesMigrated(ctx); err == nil && migrated {
+			return true
+		}
+	}
+	return false
+}
+
+// effectiveScanDomain widens a unified PolicyDomainRouting scan to
+// PolicyDomainCombined once legacy access_rules have migrated into unified
+// traffic rules, so leftover RouterOS access:* / rb_ac_* objects are cleanly
+// retired on the first unified apply.
+func effectiveScanDomain(ctx context.Context, repo Repository, domain PolicyDomain) PolicyDomain {
+	if domain == PolicyDomainRouting && isUnifiedTrafficRulesRepo(ctx, repo) {
+		return PolicyDomainCombined
+	}
+	return domain
+}
+
 func buildPlanDesiredWithAccessRepository(ctx context.Context, applier *Applier, repository Repository, accessRepository accesscontrol.Repository, domain PolicyDomain, internetEgresses map[string][]string, targetScope map[string]bool) (DesiredResult, error) {
 	var desired DesiredResult
 	var err error
@@ -558,7 +579,7 @@ func buildPlanDesiredWithAccessRepository(ctx context.Context, applier *Applier,
 	if err != nil {
 		return DesiredResult{}, err
 	}
-	if accessRepository == nil {
+	if accessRepository == nil || isUnifiedTrafficRulesRepo(ctx, repository) {
 		return desired, nil
 	}
 	if domain != PolicyDomainCombined {
@@ -742,7 +763,7 @@ func (m *Manager) applyPlanWithHash(ctx context.Context, deviceID, planID, planH
 		release()
 		return ApplyJob{}, ErrPlanStale
 	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, domain, desired.crossDomainConstraints)
+	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, domain), desired.crossDomainConstraints)
 	if err != nil {
 		release()
 		return ApplyJob{}, err
@@ -865,7 +886,7 @@ func (m *Manager) applyProposedPlan(ctx context.Context, deviceID, planID string
 		release()
 		return ApplyJob{}, ErrPlanStale
 	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, PolicyDomainRouting, desired.crossDomainConstraints)
+	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, PolicyDomainRouting), desired.crossDomainConstraints)
 	if err != nil {
 		release()
 		return ApplyJob{}, err
@@ -914,6 +935,7 @@ func (m *Manager) applyProposedPlan(ctx context.Context, deviceID, planID string
 	cached.Proposal = nil
 	cached.BaseDesiredRevision = committedRevision
 	cached.Desired = committedDesired.Objects
+	cached.AccessResolutions = committedDesired.AccessResolutions
 	m.mu.Lock()
 	delete(m.plans, planID)
 	m.mu.Unlock()
@@ -1283,7 +1305,7 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 	m.mu.RLock()
 	deviceIDs := make([]string, 0, len(m.appliers))
 	for deviceID, applier := range m.appliers {
-		if applier.Access != nil && !applier.SkipBackgroundAccessReconcile {
+		if !applier.SkipBackgroundAccessReconcile {
 			deviceIDs = append(deviceIDs, deviceID)
 		}
 	}
@@ -1296,7 +1318,43 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 			break
 		}
 		applier := m.ApplierFor(deviceID)
-		if applier == nil || applier.Access == nil {
+		if applier == nil {
+			continue
+		}
+		if unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier); unified || hasAuto {
+			if hasAuto {
+				deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
+				if stateErr != nil {
+					if m.logger != nil {
+						m.logger.Printf("policyv2 reconcile unified terminals device %s state failed: %v", deviceID, stateErr)
+					}
+					errs = append(errs, fmt.Errorf("device %s: %w", deviceID, stateErr))
+				} else if deviceState.Applied() {
+					// Only auto-reconcile terminal IP drift when the user's
+					// current desired revision is already applied on RouterOS.
+					// Unapplied migrations or draft edits must wait for explicit
+					// user review and apply.
+					plan, err := m.GeneratePlanWithOptions(ctx, deviceID, "routing-terminal-refresh", PlanOptions{Domain: PolicyDomainRouting})
+					if err != nil {
+						if m.logger != nil {
+							m.logger.Printf("policyv2 reconcile unified terminals device %s plan failed: %v", deviceID, err)
+						}
+						errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+					} else if len(plan.Plan.Blockers) == 0 && !plan.Plan.RequiresAcknowledgement && (len(plan.Plan.Operations) > 0 || plan.Plan.AccessResolutionCount > 0) {
+						if _, err := m.ApplyPlan(ctx, deviceID, plan.PlanID); err != nil && !errors.Is(err, ErrDeviceBusy) {
+							if m.logger != nil {
+								m.logger.Printf("policyv2 reconcile unified terminals device %s apply failed: %v", deviceID, err)
+							}
+							errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+						}
+					}
+				}
+			}
+			if unified {
+				continue
+			}
+		}
+		if applier.Access == nil {
 			continue
 		}
 		plan, err := m.GeneratePlan(ctx, deviceID, "access-terminal-refresh")
@@ -1355,6 +1413,12 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		if applier == nil || applier.Refresh == nil {
 			continue
 		}
+		skipUnappliedUnifiedRouting := false
+		if isUnifiedTrafficRulesRepo(ctx, applier.Repo) {
+			if deviceState, stateErr := applier.Repo.GetDeviceState(ctx); stateErr != nil || !deviceState.Applied() {
+				skipUnappliedUnifiedRouting = true
+			}
+		}
 		sources, err := applier.Repo.ListSources(ctx, "")
 		if err != nil {
 			if m.logger != nil {
@@ -1406,6 +1470,9 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 				}
 			}
 		}
+		if skipUnappliedUnifiedRouting {
+			needRoutingApply = false
+		}
 		if len(changedTargetIDs) > 0 && (needRoutingApply || needAccessApply) {
 			if _, err := m.GenerateAndApplyTargetDomains(ctx, applier.Repo.DeviceID(), "source-refresh", changedTargetIDs, TargetConsumerDomains{Routing: needRoutingApply, Access: needAccessApply}); err != nil {
 				if m.logger != nil {
@@ -1438,6 +1505,12 @@ func SourceAutoApplyEligible(ctx context.Context, repository Repository, source 
 							if targetID != source.ID {
 								continue
 							}
+							if !rule.UsesEgress() {
+								if rule.Enabled {
+									return true
+								}
+								continue
+							}
 							egress, egressErr := repository.GetEgress(ctx, rule.EgressID)
 							if egressErr == nil && egress.Enabled && !egress.PendingDeletion {
 								return true
@@ -1453,6 +1526,9 @@ func SourceAutoApplyEligible(ctx context.Context, repository Repository, source 
 		if err == nil && egress.Enabled && !egress.PendingDeletion {
 			return true
 		}
+	}
+	if isUnifiedTrafficRulesRepo(ctx, repository) {
+		return false
 	}
 	for _, accessRepository := range accessRepositories {
 		if accessRepository == nil {
@@ -1617,7 +1693,7 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 		m.failJob(ctx, applier.Repo, &job, "access-runtime-safety", ErrPlanStale)
 		return job, false
 	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, planned.Objects, planned.crossDomainDesired, domain, planned.crossDomainConstraints)
+	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, planned.Objects, planned.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, domain), planned.crossDomainConstraints)
 	if err != nil {
 		m.failJob(ctx, applier.Repo, &job, "actual-state-check", err)
 		return job, false
@@ -1770,7 +1846,8 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 			return job, false
 		}
 	}
-	if err := activateDesiredObjectsForDomain(ctx, applier, cached.Desired, domain); err != nil {
+	scanDomain := effectiveScanDomain(ctx, applier.Repo, domain)
+	if err := activateDesiredObjectsForDomain(ctx, applier, cached.Desired, scanDomain); err != nil {
 		m.failJob(ctx, applier.Repo, &job, "activation", err)
 		return job, false
 	}
@@ -1786,7 +1863,7 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 		m.failJob(ctx, applier.Repo, &job, "save-verifying", err)
 		return job, false
 	}
-	remaining, blockers, err := verifyDesiredWithRetryForDomain(ctx, applier.Mutation, applier.Repo, cached.Desired, domain)
+	remaining, blockers, err := verifyDesiredWithRetryForDomain(ctx, applier.Mutation, applier.Repo, cached.Desired, scanDomain)
 	if err != nil {
 		m.failJob(ctx, applier.Repo, &job, "verify-scan", err)
 		return job, false
@@ -1832,6 +1909,14 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 	var commitErr error
 	if domain == PolicyDomainCombined {
 		commitErr = applier.Repo.CommitApply(ctx, cached.Plan.DesiredRevision, cached.Plan.AccessRevision, cached.Plan.DesiredHash, job, cached.AccessResolutions, true)
+	} else if domain == PolicyDomainRouting && len(cached.AccessResolutions) > 0 {
+		if unifiedCommitter, ok := applier.Repo.(UnifiedApplyRepository); ok {
+			commitErr = unifiedCommitter.CommitUnifiedApplyWithJobState(ctx, cached.Plan.DesiredRevision, cached.Plan.DesiredHash, job, cached.AccessResolutions, cached.TargetPromotions, !keepJobOpen)
+		} else if committer, ok := applier.Repo.(DomainApplyRepository); ok {
+			commitErr = committer.CommitRoutingApply(ctx, cached.Plan.DesiredRevision, cached.Plan.DesiredHash, job, cached.TargetPromotions)
+		} else {
+			commitErr = errors.New("策略存储不支持按域应用")
+		}
 	} else if committer, ok := applier.Repo.(DomainApplyRepository); ok {
 		if followUpCommitter, supportsFollowUpState := applier.Repo.(DomainApplyJobStateRepository); keepJobOpen && supportsFollowUpState {
 			if domain == PolicyDomainAccess {
@@ -2383,8 +2468,38 @@ func isRemovedRoutingBlock(operation PlanOperation) bool {
 func isRoutingBlockFilter(object DesiredObject) bool {
 	return strings.HasPrefix(object.LogicalID, "routing-rule-block:") || strings.HasPrefix(object.LogicalID, "routing-router-block:")
 }
+func applierNeedsUnifiedTerminalReconcile(ctx context.Context, applier *Applier) (unified, hasAuto bool) {
+	if applier == nil || applier.Repo == nil {
+		return false, false
+	}
+	unified = isUnifiedTrafficRulesRepo(ctx, applier.Repo)
+	routingRepo, ok := applier.Repo.(RoutingRuleRepository)
+	if !ok {
+		return unified, false
+	}
+	authority, err := routingRepo.RoutingAuthority(ctx)
+	if err != nil || authority != RoutingRuleAuthorityV1 {
+		return unified, false
+	}
+	rules, err := routingRepo.ListRoutingRules(ctx)
+	if err != nil {
+		return unified, false
+	}
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		for _, member := range rule.Subject.Members {
+			if member.Binding == accesscontrol.BindingAuto {
+				return unified, true
+			}
+		}
+	}
+	return unified, false
+}
+
 func ensureRoutingBlocksFirst(ctx context.Context, mutation PolicyMutation, desired []DesiredObject) error {
-	return ensureSelectedFiltersFirst(ctx, mutation, desired, isRoutingBlockFilter, false)
+	return ensureSelectedFiltersFirst(ctx, mutation, desired, isTopPriorityRoutingFilter, false)
 }
 func ensureSelectedFiltersFirst(ctx context.Context, mutation PolicyMutation, desired []DesiredObject, selected func(DesiredObject) bool, protectRouting bool) error {
 	for _, menu := range []routeros.MutationMenu{routeros.MenuIPFirewallFilter, routeros.MenuIPv6FirewallFilter} {
@@ -2517,7 +2632,7 @@ func planRoutingBlocksFirst(ctx context.Context, mutation PolicyMutation, desire
 		var blocks []DesiredObject
 		identities := map[string]struct{}{}
 		for _, object := range desired {
-			if object.Menu == string(menu) && isRoutingBlockFilter(object) {
+			if object.Menu == string(menu) && isTopPriorityRoutingFilter(object) {
 				blocks = append(blocks, object)
 				identities[managedCommentIdentity(object.Fields["comment"])] = struct{}{}
 			}

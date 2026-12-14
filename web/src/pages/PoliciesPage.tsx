@@ -72,7 +72,7 @@ export default function PoliciesPage() {
           <EmptyState
             icon="🧷"
             title="没有可展示的 RouterOS 策略计数器"
-            description="当 RouterOS 上存在 simple queue、queue tree，或带计数 / 路由标记的 mangle 规则时，这里会展示它们的实时速率、累计流量与包数。本页只读，策略配置请前往「策略路由」。"
+            description="当 RouterOS 上存在 simple queue、queue tree，或带计数 / 路由标记的 mangle 规则时，这里会展示它们的实时速率、累计流量与包数。本页只读，策略配置请前往「流量规则」。"
           />
         </Card>
       ) : (

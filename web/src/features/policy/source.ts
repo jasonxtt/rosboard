@@ -37,8 +37,14 @@ export function typedSourceIsValid(kind: RoutingSourceKind, interfaceSource: Rou
   if (kind === 'interface') {
     return (interfaceSource.interfaces.length > 0 || interfaceSource.interfaceLists.length > 0) && sourcePrefixesAreValid(interfaceSource.excludePrefixes)
   }
-  // interface-list 已并入「指定接口」，all 已全部移除；两者都不再可新建。
+  // interface-list 已并入「指定接口」，旧版向导不直接新建 all。
   return false
+}
+
+/** 统一流量规则来源校验：除 device / ip / interface 外，支持 all（全部内网客户端 + 可选排除网段）。 */
+export function unifiedSourceIsValid(kind: RoutingSourceKind, interfaceSource: RoutingInterfaceSource, subject: Subject): boolean {
+  if (kind === 'all') return sourcePrefixesAreValid(interfaceSource.excludePrefixes)
+  return typedSourceIsValid(kind, interfaceSource, subject)
 }
 
 function normalizedNames(values: string[]): string[] {

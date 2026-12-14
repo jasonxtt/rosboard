@@ -412,12 +412,15 @@ func (c *MutationClient) VerifyAccessControlCapabilities(ctx context.Context, me
 // probe is disabled and removed immediately, so it cannot affect traffic.
 func (c *MutationClient) VerifyAccessControlTimeCapabilities(ctx context.Context, menus []MutationMenu) error {
 	for _, menu := range menus {
-		if menu != MenuIPFirewallFilter && menu != MenuIPv6FirewallFilter {
+		if menu != MenuIPFirewallFilter && menu != MenuIPv6FirewallFilter && menu != MenuIPFirewallMangle && menu != MenuIPv6FirewallMangle {
 			return fmt.Errorf("unsupported access-control time capability menu %q", menu)
 		}
 		suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-		if menu == MenuIPv6FirewallFilter {
+		if menu == MenuIPv6FirewallFilter || menu == MenuIPv6FirewallMangle {
 			suffix += "6"
+		}
+		if menu == MenuIPFirewallMangle || menu == MenuIPv6FirewallMangle {
+			suffix += "m"
 		}
 		comment := "rosboard access time capability probe (inert; safe to remove) " + suffix
 		fields := RouterOSFields{

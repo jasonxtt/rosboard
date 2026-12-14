@@ -87,10 +87,30 @@ type routingConnectionOrder struct {
 }
 
 func buildRoutingDesired(ctx context.Context, result *DesiredResult, add func(string, routeros.MutationMenu, string, string, map[string]string), repository Repository, reader PolicyReader, managerID, deviceID string, defaultIngress TrafficIngressScope, allowDefaultIngress bool, egresses []Egress, sources []Source, rules []RoutingRule, terminals []accesscontrol.Terminal) error {
-	return buildRoutingDesiredWithTargetScope(ctx, result, add, repository, reader, managerID, deviceID, defaultIngress, allowDefaultIngress, egresses, sources, rules, terminals, nil)
+	return buildRoutingDesiredWithOptions(ctx, result, add, repository, reader, managerID, deviceID, defaultIngress, allowDefaultIngress, egresses, sources, rules, terminals, accesscontrol.Scope{}, nil, nil)
 }
 
 func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResult, add func(string, routeros.MutationMenu, string, string, map[string]string), repository Repository, reader PolicyReader, managerID, deviceID string, defaultIngress TrafficIngressScope, allowDefaultIngress bool, egresses []Egress, sources []Source, rules []RoutingRule, terminals []accesscontrol.Terminal, targetScope map[string]bool) error {
+	return buildRoutingDesiredWithOptions(ctx, result, add, repository, reader, managerID, deviceID, defaultIngress, allowDefaultIngress, egresses, sources, rules, terminals, accesscontrol.Scope{}, nil, targetScope)
+}
+
+func buildRoutingDesiredWithOptions(
+	ctx context.Context,
+	result *DesiredResult,
+	add func(string, routeros.MutationMenu, string, string, map[string]string),
+	repository Repository,
+	reader PolicyReader,
+	managerID, deviceID string,
+	defaultIngress TrafficIngressScope,
+	allowDefaultIngress bool,
+	egresses []Egress,
+	sources []Source,
+	rules []RoutingRule,
+	terminals []accesscontrol.Terminal,
+	scope accesscontrol.Scope,
+	selectedInternetEgresses map[string][]string,
+	targetScope map[string]bool,
+) error {
 	terminals = RoutingUsableTerminals(terminals)
 	egressByID := make(map[string]Egress, len(egresses))
 	for _, egress := range egresses {
@@ -100,9 +120,13 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 	for _, source := range sources {
 		sourceByID[source.ID] = source
 	}
-	conflictRules := routingRulesWithTerminalEvidence(rules, terminals)
+	sortedRules := sortedRoutingRules(rules)
+	conflictRules := routingRulesWithTerminalEvidence(sortedRules, terminals)
 	targetIDs := make(map[string]bool)
-	for _, rule := range rules {
+	for _, rule := range sortedRules {
+		if rule.IsInternetTarget() {
+			continue
+		}
 		for _, targetID := range rule.TargetListIDs {
 			targetIDs[targetID] = true
 		}
@@ -129,7 +153,7 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 			appendTargetPromotion(&result.TargetPromotions, targetID, source.PendingVersionID)
 		}
 	}
-	ingressLists, ingressReady := buildRoutingIngressProjections(result, add, managerID, deviceID, defaultIngress, allowDefaultIngress, rules)
+	ingressLists, ingressReady := buildRoutingIngressProjections(result, add, managerID, deviceID, defaultIngress, allowDefaultIngress, sortedRules)
 	for ruleIndex := range conflictRules {
 		filteredTargets := make([]string, 0, len(conflictRules[ruleIndex].TargetListIDs))
 		for _, targetID := range conflictRules[ruleIndex].TargetListIDs {
@@ -155,24 +179,92 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 		}
 	}
 
-	projectionPriorities := DomainProjectionPriorities(rules, targetKinds, egressByID)
-	routingDNSStatics := make([]routingDNSStaticEntry, 0)
-	byEgress := make(map[string]map[string]*routingTargetProjection)
-	for _, rule := range sortedRoutingRules(rules) {
-		materializedTargets := 0
-		effectiveTargets := 0
-		egress, ok := egressByID[rule.EgressID]
-		if !ok || egress.PendingDeletion {
+	// Collect confirmed auto-follow member IP resolutions across all unified rules.
+	result.AccessResolutions = append(result.AccessResolutions, collectUnifiedMemberResolutions(sortedRules, terminals)...)
+
+	// Determine the single canonical owner egress for each referenced target list:
+	// the highest-priority active egress rule referencing it wins (providing clean
+	// DNS resolution and shared address-list ownership), falling back to an
+	// inactive egress rule, or sharedTargetOwnerEgressID for block/direct-only targets.
+	activeOwnerByTarget := make(map[string]string)
+	fallbackOwnerByTarget := make(map[string]string)
+	referencedEgresses := make(map[string]bool)
+	needsLocalExclusion := false
+	needsAutoInternetWANBlock := false
+	hasCustomInternetBlock := false
+	for _, rule := range sortedRules {
+		if _, scheduleErr := trafficRuleScheduleMatchers(rule); scheduleErr != nil {
 			if rule.Enabled {
-				result.Blockers = append(result.Blockers, PlanIssue{Code: "routing_rule_egress_unavailable", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID, Reason: "策略「" + displayName(rule.Name, rule.ID) + "」引用的出口不存在或正在清理：" + rule.EgressID})
+				result.Blockers = append(result.Blockers, PlanIssue{Code: "invalid_rule_schedule", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID, Reason: scheduleErr.Error()})
 			}
+		}
+		if rule.IsInternetTarget() && rule.Enabled {
+			needsLocalExclusion = true
+			if rule.IsBlock() {
+				if rule.HasCustomInternetInterfaces() {
+					hasCustomInternetBlock = true
+				} else {
+					needsAutoInternetWANBlock = true
+				}
+			}
+		}
+		if rule.UsesEgress() {
+			egress, ok := egressByID[rule.EgressID]
+			if !ok || egress.PendingDeletion {
+				if rule.Enabled {
+					result.Blockers = append(result.Blockers, PlanIssue{Code: "routing_rule_egress_unavailable", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID, Reason: "规则「" + displayName(rule.Name, rule.ID) + "」引用的出口不存在或正在清理：" + rule.EgressID})
+				}
+				continue
+			}
+			referencedEgresses[egress.ID] = true
+			if !rule.IsInternetTarget() {
+				for _, targetID := range rule.TargetListIDs {
+					if rule.Enabled && egress.Enabled {
+						if activeOwnerByTarget[targetID] == "" {
+							activeOwnerByTarget[targetID] = egress.ID
+						}
+					} else if fallbackOwnerByTarget[targetID] == "" {
+						fallbackOwnerByTarget[targetID] = egress.ID
+					}
+				}
+			}
+		}
+	}
+
+	ownerForTarget := func(targetID string) string {
+		if id := activeOwnerByTarget[targetID]; id != "" {
+			return id
+		}
+		if id := fallbackOwnerByTarget[targetID]; id != "" {
+			return id
+		}
+		return sharedTargetOwnerEgressID
+	}
+
+	projectionPriorities := DomainProjectionPriorities(sortedRules, targetKinds, egressByID)
+	routingDNSStatics := make([]routingDNSStaticEntry, 0)
+	sharedTargets := make(map[string]*routingTargetProjection)
+	byOwner := make(map[string]map[string]*routingTargetProjection)
+
+	for _, rule := range sortedRules {
+		if rule.IsInternetTarget() {
 			continue
 		}
+		egressEnabled := true
+		if rule.UsesEgress() {
+			egress, ok := egressByID[rule.EgressID]
+			if !ok || egress.PendingDeletion {
+				continue
+			}
+			egressEnabled = egress.Enabled
+		}
+		materializedTargets := 0
+		effectiveTargets := 0
 		for _, targetID := range rule.TargetListIDs {
 			source, sourceOK := sourceByID[targetID]
 			if !sourceOK || source.PendingDeletion {
 				if rule.Enabled {
-					result.Blockers = append(result.Blockers, PlanIssue{Code: "routing_rule_target_unavailable", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID, Reason: "策略「" + displayName(rule.Name, rule.ID) + "」引用的目标列表不存在或正在清理：" + targetID})
+					result.Blockers = append(result.Blockers, PlanIssue{Code: "routing_rule_target_unavailable", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID, Reason: "规则「" + displayName(rule.Name, rule.ID) + "」引用的目标列表不存在或正在清理：" + targetID})
 				}
 				continue
 			}
@@ -186,29 +278,31 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 			if source.Kind != KindDomain || len(plainRules) > 0 || rule.IncludeKeywordDomains && len(keywordRules) > 0 {
 				effectiveTargets++
 			}
-			if byEgress[rule.EgressID] == nil {
-				byEgress[rule.EgressID] = make(map[string]*routingTargetProjection)
-			}
-			projection := byEgress[rule.EgressID][targetID]
+			ownerID := ownerForTarget(targetID)
+			projection := sharedTargets[targetID]
 			if projection == nil {
 				projection = &routingTargetProjection{
 					id: targetID, source: source, rules: targetRules[targetID],
 					plainRules:  plainRules,
-					list:        RoutingTargetListNameForSource(managerID, deviceID, rule.EgressID, source),
-					keywordList: RoutingKeywordTargetListName(managerID, deviceID, rule.EgressID, source.ID),
+					list:        RoutingTargetListNameForSource(managerID, deviceID, ownerID, source),
+					keywordList: RoutingKeywordTargetListName(managerID, deviceID, ownerID, source.ID),
 				}
-				byEgress[rule.EgressID][targetID] = projection
+				sharedTargets[targetID] = projection
+				if byOwner[ownerID] == nil {
+					byOwner[ownerID] = make(map[string]*routingTargetProjection)
+				}
+				byOwner[ownerID][targetID] = projection
 			}
 			if source.Kind == KindDomain && rule.IncludeKeywordDomains {
 				projection.keywordRules = keywordRules
 			}
+			ruleEffectivelyActive := rule.Enabled && egressEnabled
 			if source.Kind != KindDomain || len(plainRules) > 0 {
-				projection.plainActive = projection.plainActive || rule.Enabled
+				projection.plainActive = projection.plainActive || ruleEffectivelyActive
 			}
 			if source.Kind == KindDomain && len(keywordRules) > 0 && rule.IncludeKeywordDomains {
-				projection.keywordActive = projection.keywordActive || rule.Enabled
-				candidateActive := rule.Enabled && egress.Enabled
-				if candidateActive {
+				projection.keywordActive = projection.keywordActive || ruleEffectivelyActive
+				if ruleEffectivelyActive {
 					if !projection.keywordPriorityActive || rule.Priority < projection.keywordPriority || rule.Priority == projection.keywordPriority && rule.ID < projection.keywordRuleID {
 						projection.keywordPriority, projection.keywordRuleID = rule.Priority, rule.ID
 					}
@@ -224,17 +318,113 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 		if rule.Enabled && materializedTargets > 0 && effectiveTargets == 0 {
 			result.Blockers = append(result.Blockers, PlanIssue{
 				Code: "routing_target_empty_after_keyword_filter", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID,
-				Reason: "策略「" + displayName(rule.Name, rule.ID) + "」启用后所有目标列表都只包含被关闭的 DOMAIN-KEYWORD 规则，无法生成有效目标；请开启「启用关键字域名规则」或选择包含普通域名/IP规则的目标列表",
+				Reason: "规则「" + displayName(rule.Name, rule.ID) + "」启用后所有目标列表都只包含被关闭的 DOMAIN-KEYWORD 规则，无法生成有效目标；请开启「启用关键字域名规则」或选择包含普通域名/IP规则的目标列表",
 			})
 		}
 	}
 
-	for _, egress := range egresses {
-		if egress.PendingDeletion {
-			continue
+	// Materialize local/private exclusion address lists when any enabled rule
+	// targets "internet".
+	localListByFamily := map[AddressFamily]string{}
+	if needsLocalExclusion {
+		for _, family := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
+			lanPrefixes, _ := scope.PrefixesForFamily(string(family))
+			exclusions := LocalExclusionPrefixes(family, lanPrefixes)
+			listName := TrafficLocalListName(managerID, deviceID, family)
+			localListByFamily[family] = listName
+			menu := routeros.MenuIPFirewallAddressList
+			if family == FamilyIPv6 {
+				menu = routeros.MenuIPv6FirewallAddressList
+			}
+			for _, prefix := range exclusions {
+				add("traffic-local:"+string(family)+":"+prefix, menu, "foundation", "本地与私网排除范围 · "+routingFamilyLabel(string(family)), map[string]string{
+					"list": listName, "address": prefix, "disabled": "no",
+				})
+			}
 		}
-		targetsByID := byEgress[egress.ID]
-		if len(targetsByID) == 0 {
+	}
+
+	// Discover RouterOS WAN default-route interfaces when any enabled auto-mode
+	// rule blocks "internet", and validate custom per-rule blocked egress
+	// interfaces when specified.
+	internetWANs := map[string][]string{}
+	internetWANIssues := map[string]string{}
+	if needsAutoInternetWANBlock {
+		discovery := discoverInternetEgressesDetailed(ctx, reader, scope)
+		internetWANs, internetWANIssues = discovery.Egresses, discovery.Issues
+		result.InternetEgressCandidates = discovery.Candidates
+		if selectedInternetEgresses != nil {
+			internetWANs, internetWANIssues = selectInternetEgresses(discovery, selectedInternetEgresses)
+		}
+		for _, family := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
+			egressNames := internetWANs[string(family)]
+			if len(egressNames) > 1 {
+				listName := TrafficInternetEgressListName(managerID, deviceID, family)
+				add("traffic-internet-egress:list:"+string(family), routeros.MenuInterfaceList, "foundation", "流量规则互联网出口接口列表 · "+routingFamilyLabel(string(family)), map[string]string{"name": listName})
+				for _, iface := range egressNames {
+					add("traffic-internet-egress:member:"+string(family)+":"+iface, routeros.MenuInterfaceListMember, "foundation", "流量规则互联网出口接口 "+cleanReadableLabel(iface), map[string]string{"list": listName, "interface": iface})
+				}
+			}
+		}
+	}
+	customRuleEgresses := map[string][]string{}
+	if hasCustomInternetBlock {
+		var ifaceByName map[string]routeros.RouterOSObject
+		if reader != nil {
+			if rawIfaces, err := reader.PolicyList(ctx, routeros.ReadMenuInterface, []string{"name", "type", "disabled"}); err == nil && len(rawIfaces) > 0 {
+				ifaceByName = make(map[string]routeros.RouterOSObject, len(rawIfaces))
+				for _, obj := range rawIfaces {
+					if name := strings.TrimSpace(obj["name"]); name != "" {
+						ifaceByName[name] = obj
+					}
+				}
+			}
+		}
+		for _, rule := range sortedRules {
+			if !rule.Enabled || !rule.HasCustomInternetInterfaces() {
+				continue
+			}
+			valid := make([]string, 0, len(rule.InternetInterfaces))
+			invalid := make([]string, 0)
+			for _, iface := range rule.InternetInterfaces {
+				if ifaceByName != nil {
+					obj, found := ifaceByName[iface]
+					if !found || routerBool(obj["disabled"], false) {
+						invalid = append(invalid, iface)
+						continue
+					}
+				}
+				valid = append(valid, iface)
+			}
+			if len(invalid) > 0 {
+				result.Blockers = append(result.Blockers, PlanIssue{
+					Code:      "traffic_rule_internet_interface_unavailable",
+					Status:    "blocker",
+					LogicalID: rule.ID,
+					Reason:    "规则「" + displayName(rule.Name, rule.ID) + "」指定的阻断出口接口在 RouterOS 上不存在或已禁用：" + strings.Join(invalid, "、"),
+				})
+				continue
+			}
+			if len(valid) == 0 {
+				continue
+			}
+			customRuleEgresses[rule.ID] = valid
+			if len(valid) > 1 {
+				listName := TrafficRuleInternetEgressListName(managerID, deviceID, rule.ID)
+				ruleLabel := cleanReadableLabel(displayName(rule.Name, rule.ID))
+				add("traffic-rule-egress:list:"+rule.ID, routeros.MenuInterfaceList, "foundation", "流量阻断指定出口列表 · "+ruleLabel, map[string]string{"name": listName})
+				for _, iface := range valid {
+					add("traffic-rule-egress:member:"+rule.ID+":"+iface, routeros.MenuInterfaceListMember, "foundation", "流量阻断指定出口 · "+ruleLabel+" · "+cleanReadableLabel(iface), map[string]string{"list": listName, "interface": iface})
+				}
+			}
+		}
+	}
+
+	// Emit egress foundations (route tables, routes, DNS forwarders/transport,
+	// and IP/domain target projections owned by each referenced egress).
+	egressTables := make(map[string]map[AddressFamily]string)
+	for _, egress := range egresses {
+		if egress.PendingDeletion || !referencedEgresses[egress.ID] {
 			continue
 		}
 		families := enabledFamilies(egress.Families)
@@ -247,7 +437,7 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 			disabled = "yes"
 		}
 		strategyLabel := "策略 " + cleanReadableLabel(egress.Name)
-		targets := sortedRoutingTargets(targetsByID)
+		targets := sortedRoutingTargets(byOwner[egress.ID])
 		targetByList := make(map[string]*routingTargetProjection, len(targets))
 		for _, target := range targets {
 			targetByList[target.list] = target
@@ -274,7 +464,7 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 				continue
 			}
 			listDisabled := "yes"
-			if egress.Enabled && target.active {
+			if target.active {
 				listDisabled = "no"
 			}
 			for _, targetRule := range target.rules {
@@ -291,13 +481,7 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 			}
 		}
 
-		// Disabled and absent families have no route foundation, but still need
-		// the same ordered source/target classification as routed families.
-		for _, familyName := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
-			if !familyEnabled(families, familyName) {
-				buildRoutingMangleFamily(result, addEgress, egress, EgressFamily{Family: familyName}, ingressLists, ingressReady, "", targets, rules, terminals, disabled, managerID, deviceID)
-			}
-		}
+		egressTables[egress.ID] = make(map[AddressFamily]string)
 		for _, family := range families {
 			gateway := strings.TrimSpace(family.Gateway)
 			if gateway == "" && family.WANSource != "next-hop" {
@@ -322,9 +506,77 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 			if !ok {
 				continue
 			}
-			buildRoutingMangleFamily(result, addEgress, egress, family, ingressLists, ingressReady, table, targets, rules, terminals, disabled, managerID, deviceID)
+			egressTables[egress.ID][family.Family] = table
 		}
 	}
+
+	// Emit shared targets owned solely by block/direct rules (not referenced by
+	// any egress rule).
+	if sharedOwned := sortedRoutingTargets(byOwner[sharedTargetOwnerEgressID]); len(sharedOwned) > 0 {
+		buildSharedDefaultTargets(ctx, result, add, reader, sharedOwned, projectionPriorities, &routingDNSStatics, managerID, deviceID)
+	}
+
+	// Compile source matchers once per rule & family so mangle and filter guard
+	// chains share the exact same subject address-lists and warnings.
+	matchersByFamily := map[AddressFamily]map[string]routingSourceMatcher{
+		FamilyIPv4: {},
+		FamilyIPv6: {},
+	}
+	for _, rule := range sortedRules {
+		if rule.UsesEgress() {
+			if egress, ok := egressByID[rule.EgressID]; !ok || egress.PendingDeletion {
+				continue
+			}
+		}
+		ruleEnabled := rule.Enabled
+		if rule.UsesEgress() {
+			ruleEnabled = ruleEnabled && egressByID[rule.EgressID].Enabled
+		}
+		// Skip compiling source matchers for disabled direct/block rules so
+		// inactive rules never leave unneeded address-lists on RouterOS.
+		if !rule.UsesEgress() && !ruleEnabled {
+			continue
+		}
+		matchedAnyFamily := false
+		for _, family := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
+			if !rule.IsInternetTarget() && len(unifiedRuleTargetsForFamily(rule, sharedTargets, family)) == 0 {
+				continue
+			}
+			addRule := func(logicalID string, menu routeros.MutationMenu, phase string, fields map[string]string) {
+				label := "流量规则来源 · " + cleanReadableLabel(displayName(rule.Name, rule.ID)) + " · " + routingFamilyLabel(string(family))
+				add(logicalID, menu, phase, label, fields)
+			}
+			matcher, ok := compileUnifiedSourceMatcher(result, addRule, rule, family, scope, ingressLists, ingressReady, terminals, ruleEnabled, managerID, deviceID)
+			if ok {
+				matchersByFamily[family][rule.ID] = matcher
+				matchedAnyFamily = true
+			}
+		}
+		if rule.Enabled && rule.SourceScope != nil && rule.SourceScope.Kind == RoutingSourceAll && !matchedAnyFamily {
+			result.Blockers = append(result.Blockers, PlanIssue{
+				Code: "access_subject_scope_unavailable", Status: "blocker", LogicalID: rule.ID, EgressID: rule.EgressID,
+				Reason: "规则「" + displayName(rule.Name, rule.ID) + "」选择了「全部内网客户端」，但当前没有可证明的本地可信网络范围，请检查路由器 LAN 配置或改用指定接口/IP",
+			})
+		}
+	}
+
+	// Compile unified mangle prerouting + mark-routing + disabled-family drops
+	// + RouterOutput + filter forward guard chain for each address family.
+	for _, family := range []AddressFamily{FamilyIPv4, FamilyIPv6} {
+		buildUnifiedMangleFamily(
+			result, add, family, sortedRules, egresses, egressByID, egressTables,
+			sharedTargets, matchersByFamily[family], localListByFamily[family],
+			managerID, deviceID,
+		)
+		buildTrafficGuardFamily(
+			result, add, family, sortedRules, egressByID, sharedTargets,
+			matchersByFamily[family], localListByFamily[family],
+			internetWANs[string(family)], internetWANIssues[string(family)],
+			customRuleEgresses,
+			managerID, deviceID,
+		)
+	}
+
 	reorderRoutingConnectionObjects(result)
 	sortRoutingDNSStaticEntries(routingDNSStatics)
 	routingDNSStatics = dedupeRoutingDNSStaticEntries(result, routingDNSStatics)
@@ -332,6 +584,584 @@ func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResu
 		add(entry.logicalID, routeros.MenuIPDNSStatic, "dns", entry.label, entry.fields)
 	}
 	return nil
+}
+
+func buildSharedDefaultTargets(
+	ctx context.Context,
+	result *DesiredResult,
+	add func(string, routeros.MutationMenu, string, string, map[string]string),
+	reader PolicyReader,
+	targets []*routingTargetProjection,
+	projectionPriorities map[string]int,
+	dnsStatics *[]routingDNSStaticEntry,
+	managerID, deviceID string,
+) {
+	domainTargets := make([]*routingTargetProjection, 0)
+	for _, target := range targets {
+		if target.source.Kind == KindDomain && target.active {
+			domainTargets = append(domainTargets, target)
+			continue
+		}
+		if target.source.Kind != KindIP || !target.active {
+			continue
+		}
+		for _, targetRule := range target.rules {
+			family := ipRuleFamily(targetRule.RuleType)
+			if family == "" {
+				continue
+			}
+			menu := routeros.MenuIPFirewallAddressList
+			if family == FamilyIPv6 {
+				menu = routeros.MenuIPv6FirewallAddressList
+			}
+			logicalID := "routing-target-addr:" + sharedTargetOwnerEgressID + ":" + target.id + ":" + targetRule.RuleType + ":" + targetRule.Domain
+			add(logicalID, menu, "foundation", "流量规则目标地址 · "+routingTargetNameLabel(target.source.Name)+" IP", map[string]string{
+				"list": target.list, "address": targetRule.Domain, "disabled": "no",
+			})
+		}
+	}
+	if len(domainTargets) == 0 {
+		return
+	}
+	upstream, upstreamErr := accessDNSUpstream(ctx, reader)
+	if upstreamErr != nil {
+		result.Blockers = append(result.Blockers, PlanIssue{Code: "access_dns_upstream_unavailable", Status: "blocker", Reason: upstreamErr.Error()})
+		return
+	}
+	forwarder := TrafficDefaultForwarderName(managerID, deviceID)
+	add("traffic-default-forwarder", routeros.MenuIPDNSForwarders, "dns", "流量规则默认 DNS 转发器", map[string]string{
+		"name": forwarder, "dns-servers": upstream, "disabled": "no",
+	})
+	for _, target := range domainTargets {
+		plainPriority, ok := projectionPriorities[sharedTargetOwnerEgressID+"\x00"+target.id]
+		if !ok {
+			plainPriority = projectionPriorityUnset
+		}
+		plainDisabled := routerBoolValue(!target.plainActive)
+		keywordDisabled := routerBoolValue(!target.keywordActive)
+		for _, targetRule := range projectionPlainRules(target) {
+			matchSubdomain := "no"
+			if targetRule.RuleType == "DOMAIN-SUFFIX" {
+				matchSubdomain = "yes"
+			}
+			logicalID := "routing-dns:" + sharedTargetOwnerEgressID + ":" + target.id + ":" + targetRule.RuleType + ":" + targetRule.Domain
+			fields := map[string]string{
+				"name": targetRule.Domain, "type": "FWD", "forward-to": forwarder,
+				"address-list": target.list, "disabled": plainDisabled, "match-subdomain": matchSubdomain,
+			}
+			*dnsStatics = append(*dnsStatics, routingDNSStaticEntry{
+				priority: plainPriority, egressID: sharedTargetOwnerEgressID, targetID: target.id,
+				ruleType: targetRule.RuleType, domain: targetRule.Domain,
+				logicalID: logicalID, label: "流量规则目标 DNS · " + routingTargetNameLabel(target.source.Name),
+				fields: fields, egressName: "默认 DNS", targetName: displayName(target.source.Name, target.id),
+			})
+		}
+		keywordRules := projectionKeywordRules(target)
+		if target.keywordList == "" || len(keywordRules) == 0 {
+			continue
+		}
+		for _, keyword := range keywordRules {
+			logicalID := "routing-dns:" + sharedTargetOwnerEgressID + ":" + target.id + ":" + keyword.RuleType + ":" + keyword.Domain
+			fields := map[string]string{
+				"regexp": routerOSDNSKeywordRegexp(keyword.Domain), "type": "FWD",
+				"forward-to": forwarder, "address-list": target.keywordList, "disabled": keywordDisabled,
+			}
+			*dnsStatics = append(*dnsStatics, routingDNSStaticEntry{
+				priority: target.keywordPriority, ruleID: target.keywordRuleID, keyword: true,
+				egressID: sharedTargetOwnerEgressID, targetID: target.id, ruleType: keyword.RuleType, domain: keyword.Domain,
+				logicalID: logicalID, label: "流量规则目标 DNS · " + routingTargetNameLabel(target.source.Name),
+				fields: fields, egressName: "默认 DNS", targetName: displayName(target.source.Name, target.id),
+			})
+		}
+	}
+}
+
+func collectUnifiedMemberResolutions(rules []RoutingRule, terminals []accesscontrol.Terminal) []accesscontrol.MemberResolution {
+	resolutions := make([]accesscontrol.MemberResolution, 0)
+	for _, rule := range rules {
+		members := RoutingRuleMembers(rule)
+		if len(members) == 0 {
+			continue
+		}
+		evaluations := accesscontrol.EvaluateMembers(members, terminals)
+		for _, evaluation := range evaluations {
+			projectionChanged := !sameStringSlice(evaluation.IPv4, evaluation.Member.LastIPv4) || !sameStringSlice(evaluation.IPv6, evaluation.Member.LastIPv6)
+			if evaluation.Member.Binding == accesscontrol.BindingAuto && accesscontrol.IsReliableMAC(evaluation.Member.AnchorMAC) && projectionChanged &&
+				(evaluation.State == accesscontrol.MemberResolved || evaluation.IdentityChanged || len(evaluation.RemovedIPv4)+len(evaluation.RemovedIPv6) > 0) {
+				resolutions = append(resolutions, accesscontrol.MemberResolution{
+					RuleID: rule.ID, TerminalID: evaluation.Member.TerminalID, AnchorMAC: evaluation.Member.AnchorMAC,
+					IPv4: append([]string{}, evaluation.IPv4...), IPv6: append([]string{}, evaluation.IPv6...),
+				})
+			}
+		}
+	}
+	return resolutions
+}
+
+func sameStringSlice(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func compileUnifiedSourceMatcher(
+	result *DesiredResult,
+	add func(string, routeros.MutationMenu, string, map[string]string),
+	rule RoutingRule,
+	family AddressFamily,
+	scope accesscontrol.Scope,
+	ingressLists map[string]string,
+	ingressReady map[string]bool,
+	terminals []accesscontrol.Terminal,
+	enabled bool,
+	managerID, deviceID string,
+) (routingSourceMatcher, bool) {
+	if rule.SourceScope != nil && rule.SourceScope.Kind == RoutingSourceAll {
+		lanPrefixes, trusted := scope.PrefixesForFamily(string(family))
+		if !trusted {
+			if rule.Enabled {
+				result.Warnings = append(result.Warnings, PlanIssue{
+					Code: "routing_subject_scope_unavailable", Status: "warning", Family: string(family), LogicalID: rule.ID, EgressID: rule.EgressID,
+					Reason: "没有可证明的 " + routingFamilyLabel(string(family)) + " 本地可信网络范围，本规则该地址族暂不生效",
+				})
+			}
+			return routingSourceMatcher{}, false
+		}
+		addresses := lanPrefixes
+		if len(rule.SourceScope.ExcludePrefixes) > 0 {
+			addresses = SubtractPrefixes(lanPrefixes, rule.SourceScope.ExcludePrefixes, family)
+			if len(addresses) == 0 {
+				if rule.Enabled {
+					result.Warnings = append(result.Warnings, PlanIssue{
+						Code: "routing_subject_excluded_empty", Status: "warning", Family: string(family), LogicalID: rule.ID, EgressID: rule.EgressID,
+						Reason: "排除地址覆盖了全部 " + routingFamilyLabel(string(family)) + " 本地网段，本规则该地址族暂不生效",
+					})
+				}
+				return routingSourceMatcher{}, false
+			}
+		}
+		listName := RoutingSubjectListName(managerID, deviceID, rule.ID, family)
+		materializeRoutingSubjectList(add, rule, family, listName, enabled, addresses)
+		return routingSourceMatcher{boundary: "selected", subjectList: listName}, true
+	}
+	return compileRoutingSourceMatcher(result, add, rule, EgressFamily{Family: family}, ingressLists, ingressReady, terminals, enabled, managerID, deviceID)
+}
+
+func buildUnifiedMangleFamily(
+	result *DesiredResult,
+	add func(string, routeros.MutationMenu, string, string, map[string]string),
+	family AddressFamily,
+	sortedRules []RoutingRule,
+	egresses []Egress,
+	egressByID map[string]Egress,
+	egressTables map[string]map[AddressFamily]string,
+	sharedTargets map[string]*routingTargetProjection,
+	matchersByRule map[string]routingSourceMatcher,
+	localListName string,
+	managerID, deviceID string,
+) {
+	familyName := string(family)
+	mangleMenu, filterMenu := routeros.MenuIPFirewallMangle, routeros.MenuIPFirewallFilter
+	if family == FamilyIPv6 {
+		mangleMenu, filterMenu = routeros.MenuIPv6FirewallMangle, routeros.MenuIPv6FirewallFilter
+	}
+
+	// Precompute whether any lower-priority enabled egress rule exists after
+	// each rule index (used to protect block+internet rules against side-router
+	// egresses below them).
+	hasLowerEgress := make([]bool, len(sortedRules))
+	seenLower := false
+	for index := len(sortedRules) - 1; index >= 0; index-- {
+		hasLowerEgress[index] = seenLower
+		r := sortedRules[index]
+		if r.Enabled && r.UsesEgress() {
+			if eg, ok := egressByID[r.EgressID]; ok && !eg.PendingDeletion && eg.Enabled {
+				seenLower = true
+			}
+		}
+	}
+
+	type groupEntry struct {
+		egress Egress
+		table  string
+		block  bool
+		group  routingExecutionGroup
+	}
+	executionGroups := make(map[string]groupEntry)
+	disabledFamilyWarned := make(map[string]bool)
+	usedRouterTargetsByEgress := make(map[string]map[string]bool)
+	routerInternetByEgress := make(map[string]bool)
+
+	for index, rule := range sortedRules {
+		matcher, hasMatcher := matchersByRule[rule.ID]
+		if !hasMatcher {
+			continue
+		}
+		timeMatchers, scheduleErr := trafficRuleScheduleMatchers(rule)
+		if scheduleErr != nil {
+			continue
+		}
+		ruleLabel := cleanReadableLabel(displayName(rule.Name, rule.ID))
+
+		switch rule.EffectiveAction() {
+		case RuleActionDirect:
+			if !rule.Enabled {
+				continue
+			}
+			if rule.IsInternetTarget() {
+				if localListName == "" {
+					continue
+				}
+				for windowIndex, timeMatcher := range timeMatchers {
+					suffix := trafficScheduleSuffix(timeMatcher, windowIndex)
+					fields := map[string]string{
+						"chain": "prerouting", "dst-address-type": "!local",
+						"connection-state": "new", "connection-mark": "no-mark",
+						"dst-address-list": "!" + localListName,
+						"action": "accept", "disabled": "no",
+					}
+					applyMangleSourceMatcher(fields, matcher)
+					if timeMatcher != "" {
+						fields["time"] = timeMatcher
+					}
+					logicalID := "routing-rule-direct:" + rule.ID + ":" + familyName + ":internet" + suffix
+					add(logicalID, mangleMenu, "activation", "默认路由直连放行 · "+ruleLabel+" · 整个互联网", fields)
+					recordRoutingConnectionOrder(result, logicalID, rule)
+				}
+				continue
+			}
+			for _, target := range unifiedRuleTargetsForFamily(rule, sharedTargets, family) {
+				for _, targetList := range routingTargetListsForRule(target, rule) {
+					kwSuffix := ""
+					if targetList == target.keywordList {
+						kwSuffix = ":keyword"
+					}
+					for windowIndex, timeMatcher := range timeMatchers {
+						suffix := trafficScheduleSuffix(timeMatcher, windowIndex)
+						fields := map[string]string{
+							"chain": "prerouting", "dst-address-type": "!local",
+							"connection-state": "new", "connection-mark": "no-mark",
+							"dst-address-list": targetList,
+							"action": "accept", "disabled": "no",
+						}
+						applyMangleSourceMatcher(fields, matcher)
+						if timeMatcher != "" {
+							fields["time"] = timeMatcher
+						}
+						logicalID := "routing-rule-direct:" + rule.ID + ":" + familyName + ":" + target.id + kwSuffix + suffix
+						add(logicalID, mangleMenu, "activation", "默认路由直连放行 · "+ruleLabel+" · "+routingTargetNameLabel(target.source.Name), fields)
+						recordRoutingConnectionOrder(result, logicalID, rule)
+					}
+				}
+			}
+
+		case RuleActionBlock:
+			if !rule.Enabled {
+				continue
+			}
+			// If an auto-mode block+internet rule sits above a lower-priority
+			// egress rule, stop prerouting from diverting blocked internet traffic
+			// to a LAN side-router next-hop. When custom InternetInterfaces are
+			// selected (e.g. block pppoe-out1 only, allow wg0), lower egress rules
+			// targeting unblocked interfaces remain allowed.
+			if rule.IsInternetTarget() && !rule.HasCustomInternetInterfaces() && hasLowerEgress[index] && localListName != "" {
+				for windowIndex, timeMatcher := range timeMatchers {
+					suffix := trafficScheduleSuffix(timeMatcher, windowIndex)
+					fields := map[string]string{
+						"chain": "prerouting", "dst-address-type": "!local",
+						"connection-state": "new", "connection-mark": "no-mark",
+						"dst-address-list": "!" + localListName,
+						"action": "accept", "disabled": "no",
+					}
+					applyMangleSourceMatcher(fields, matcher)
+					if timeMatcher != "" {
+						fields["time"] = timeMatcher
+					}
+					logicalID := "routing-rule-block-guard:" + rule.ID + ":" + familyName + ":internet" + suffix
+					add(logicalID, mangleMenu, "activation", "阻断防绕过保护 · "+ruleLabel+" · 整个互联网", fields)
+					recordRoutingConnectionOrder(result, logicalID, rule)
+				}
+			}
+
+		case RuleActionEgress:
+			egress, ok := egressByID[rule.EgressID]
+			if !ok || egress.PendingDeletion {
+				continue
+			}
+			table := egressTables[egress.ID][family]
+			block := table == ""
+			var familyConfig EgressFamily
+			familyConfig.Family = family
+			for _, candidate := range egress.Families {
+				if candidate.Family == family {
+					familyConfig = candidate
+					break
+				}
+			}
+
+			type dstSpec struct {
+				list      string
+				logicalID string
+				target    *routingTargetProjection
+			}
+			dstSpecs := make([]dstSpec, 0)
+			if rule.IsInternetTarget() {
+				if localListName == "" {
+					continue
+				}
+				dstSpecs = append(dstSpecs, dstSpec{
+					list:      "!" + localListName,
+					logicalID: "routing-rule-connection:" + rule.ID + ":" + familyName + ":internet",
+				})
+				if rule.Enabled {
+					routerInternetByEgress[egress.ID] = true
+				}
+			} else {
+				ruleTargets := unifiedRuleTargetsForFamily(rule, sharedTargets, family)
+				if len(ruleTargets) == 0 {
+					continue
+				}
+				for _, target := range ruleTargets {
+					for _, targetList := range routingTargetListsForRule(target, rule) {
+						lid := "routing-rule-connection:" + rule.ID + ":" + familyName + ":" + target.id
+						if targetList == target.keywordList {
+							lid += ":keyword"
+						}
+						dstSpecs = append(dstSpecs, dstSpec{list: targetList, logicalID: lid, target: target})
+					}
+					if rule.Enabled {
+						if usedRouterTargetsByEgress[egress.ID] == nil {
+							usedRouterTargetsByEgress[egress.ID] = make(map[string]bool)
+						}
+						usedRouterTargetsByEgress[egress.ID][target.id] = true
+					}
+				}
+			}
+			if len(dstSpecs) == 0 {
+				continue
+			}
+
+			disabled := "no"
+			if !egress.Enabled || !rule.Enabled {
+				disabled = "yes"
+			}
+			effectiveEnabled := egress.Enabled && rule.Enabled
+			groupKey := routingExecutionGroupKey(egress, familyConfig, table, matcher.boundary, rule, matcher.subjectList, matcher.ingressList, effectiveEnabled)
+			entry, exists := executionGroups[groupKey]
+			if !exists {
+				logicalID := "routing-rule-routing:" + egress.ID + ":" + familyName + ":" + matcher.boundary
+				if matcher.boundary != "ingress" {
+					logicalID += ":" + rule.ID
+				}
+				if matcher.boundary == "ingress" || matcher.boundary == "excluded" {
+					logicalID += ":" + shortHash("ingress:"+matcher.ingressList, 8)
+				}
+				executionState := "disabled"
+				if effectiveEnabled {
+					executionState = "enabled"
+				}
+				logicalID += ":" + executionState
+				markPrefix := "rb_"
+				if block {
+					markPrefix = "rb_bl_"
+					logicalID = strings.Replace(logicalID, "routing-rule-routing:", "routing-rule-block:", 1)
+				}
+				markKey := "routing-execution-mark:" + groupKey
+				if block {
+					markKey += "\x00" + managerID + "\x00" + deviceID
+				}
+				entry = groupEntry{
+					egress: egress, table: table, block: block,
+					group: routingExecutionGroup{
+						boundary: matcher.boundary, subjectList: matcher.subjectList, ingressList: matcher.ingressList,
+						inInterface: matcher.inInterface, inInterfaceList: matcher.inInterfaceList,
+						mark: markPrefix + shortHash(markKey, 12), logicalID: logicalID, enabled: effectiveEnabled,
+					},
+				}
+				executionGroups[groupKey] = entry
+			}
+			if block && effectiveEnabled && !disabledFamilyWarned[egress.ID] {
+				disabledFamilyWarned[egress.ID] = true
+				result.Warnings = append(result.Warnings, PlanIssue{Code: "disabled_family_drops_new_connections", Status: "warning", Family: familyName, EgressID: egress.ID, Reason: "关闭的地址族将阻断匹配策略的新连接，不会回落 main；已建立连接可持续至自然结束。DNS 的 A/AAAA 解析不变。"})
+			}
+			strategyLabel := "策略 " + cleanReadableLabel(egress.Name)
+			for _, spec := range dstSpecs {
+				for windowIndex, timeMatcher := range timeMatchers {
+					suffix := trafficScheduleSuffix(timeMatcher, windowIndex)
+					fields := map[string]string{
+						"chain": "prerouting", "dst-address-type": "!local",
+						"connection-state": "new", "connection-mark": "no-mark",
+						"dst-address-list": spec.list, "action": "mark-connection",
+						"new-connection-mark": entry.group.mark, "passthrough": "yes", "disabled": disabled,
+					}
+					applyMangleSourceMatcher(fields, matcher)
+					if timeMatcher != "" {
+						fields["time"] = timeMatcher
+					}
+					logicalID := spec.logicalID + suffix
+					label := routingObjectCommentLabel(spec.logicalID, strategyLabel, spec.target)
+					if spec.target == nil {
+						label = "入口连接标记 · " + strategyLabel + " · 整个互联网"
+					}
+					add(logicalID, mangleMenu, "activation", label, fields)
+					recordRoutingConnectionOrder(result, logicalID, rule)
+				}
+			}
+		}
+	}
+
+	// Trailing IPv4 scheduled-block no-FastTrack marks: ensure connections
+	// subject to a weekly-scheduled block rule stay off FastTrack before the
+	// window opens so rb_tf_guard can cut them immediately on schedule.
+	if family == FamilyIPv4 {
+		for _, rule := range sortedRules {
+			if !rule.Enabled || !rule.IsBlock() || !rule.IsScheduled() {
+				continue
+			}
+			matcher, hasMatcher := matchersByRule[rule.ID]
+			if !hasMatcher {
+				continue
+			}
+			mark := TrafficNoFastTrackMark(managerID, deviceID, rule.ID, family)
+			ruleLabel := cleanReadableLabel(displayName(rule.Name, rule.ID))
+			if rule.IsInternetTarget() {
+				if localListName == "" {
+					continue
+				}
+				fields := map[string]string{
+					"chain": "prerouting", "dst-address-type": "!local",
+					"connection-state": "new", "connection-mark": "no-mark",
+					"dst-address-list": "!" + localListName,
+					"action": "mark-connection", "new-connection-mark": mark,
+					"passthrough": "no", "disabled": "no",
+				}
+				applyMangleSourceMatcher(fields, matcher)
+				add("traffic-sched-nofasttrack:"+rule.ID+":ipv4:internet", mangleMenu, "activation", "定时阻断 FastTrack 排除 · "+ruleLabel, fields)
+				continue
+			}
+			for _, target := range unifiedRuleTargetsForFamily(rule, sharedTargets, family) {
+				for _, targetList := range routingTargetListsForRule(target, rule) {
+					kwSuffix := ""
+					if targetList == target.keywordList {
+						kwSuffix = ":keyword"
+					}
+					fields := map[string]string{
+						"chain": "prerouting", "dst-address-type": "!local",
+						"connection-state": "new", "connection-mark": "no-mark",
+						"dst-address-list": targetList,
+						"action": "mark-connection", "new-connection-mark": mark,
+						"passthrough": "no", "disabled": "no",
+					}
+					applyMangleSourceMatcher(fields, matcher)
+					add("traffic-sched-nofasttrack:"+rule.ID+":ipv4:"+target.id+kwSuffix, mangleMenu, "activation", "定时阻断 FastTrack 排除 · "+ruleLabel+" · "+routingTargetNameLabel(target.source.Name), fields)
+				}
+			}
+		}
+	}
+
+	groupKeys := make([]string, 0, len(executionGroups))
+	for key := range executionGroups {
+		groupKeys = append(groupKeys, key)
+	}
+	sort.Strings(groupKeys)
+	for _, key := range groupKeys {
+		entry := executionGroups[key]
+		group := entry.group
+		disabled := routerBoolValue(!group.enabled)
+		strategyLabel := "策略 " + cleanReadableLabel(entry.egress.Name)
+		if entry.block {
+			add(group.logicalID, filterMenu, "activation", routingObjectCommentLabel(group.logicalID, strategyLabel, nil), map[string]string{
+				"chain": "forward", "connection-mark": group.mark, "action": "drop", "disabled": disabled,
+			})
+			continue
+		}
+		fields := map[string]string{
+			"chain": "prerouting", "dst-address-type": "!local",
+			"connection-mark": group.mark, "action": "mark-routing",
+			"new-routing-mark": entry.table, "passthrough": "no", "disabled": disabled,
+		}
+		if group.boundary == "ingress" {
+			fields["in-interface-list"] = group.ingressList
+		}
+		if group.boundary == "direct-interface" {
+			fields["in-interface"] = group.inInterface
+		}
+		if group.boundary == "direct-interface-list" {
+			fields["in-interface-list"] = group.inInterfaceList
+		}
+		if group.boundary == "selected" {
+			fields["src-address-list"] = group.subjectList
+		}
+		if group.boundary == "excluded" {
+			fields["in-interface-list"] = group.ingressList
+			fields["src-address-list"] = "!" + group.subjectList
+		}
+		add(group.logicalID, mangleMenu, "activation", routingObjectCommentLabel(group.logicalID, strategyLabel, nil), fields)
+	}
+
+	// Emit RouterOS output-chain routing rules for egresses with RouterOutput=true.
+	for _, egress := range egresses {
+		if egress.PendingDeletion || !egress.RouterOutput {
+			continue
+		}
+		usedTargets := usedRouterTargetsByEgress[egress.ID]
+		useInternet := routerInternetByEgress[egress.ID] && localListName != ""
+		activeTargets := make([]*routingTargetProjection, 0, len(usedTargets))
+		for targetID := range usedTargets {
+			if target := sharedTargets[targetID]; target != nil && routingTargetSupportsFamily(target, family) {
+				activeTargets = append(activeTargets, target)
+			}
+		}
+		sort.Slice(activeTargets, func(i, j int) bool { return activeTargets[i].id < activeTargets[j].id })
+		if len(activeTargets) == 0 && !useInternet {
+			continue
+		}
+		table := egressTables[egress.ID][family]
+		block := table == ""
+		egressDisabled := routerBoolValue(!egress.Enabled)
+		strategyLabel := "策略 " + cleanReadableLabel(egress.Name)
+		markPrefix := "rb_"
+		if block {
+			markPrefix = "rb_bl_"
+		}
+		routerKey := "routing-router:" + egress.ID + ":" + familyName
+		if block {
+			routerKey += "\x00" + managerID + "\x00" + deviceID
+		}
+		routerMark := markPrefix + shortHash(routerKey, 12)
+		if useInternet {
+			lid := "routing-router-connection:" + egress.ID + ":" + familyName + ":internet"
+			add(lid, mangleMenu, "activation", "路由器连接标记 · "+strategyLabel+" · 整个互联网", map[string]string{
+				"chain": "output", "dst-address-type": "!local", "connection-state": "new", "connection-mark": "no-mark",
+				"dst-address-list": "!" + localListName, "action": "mark-connection", "new-connection-mark": routerMark, "passthrough": "yes", "disabled": egressDisabled,
+			})
+		}
+		for _, target := range activeTargets {
+			for _, targetList := range routingTargetListsForRouterOutput(target) {
+				lid := "routing-router-connection:" + egress.ID + ":" + familyName + ":" + target.id
+				if targetList == target.keywordList {
+					lid += ":keyword"
+				}
+				add(lid, mangleMenu, "activation", routingObjectCommentLabel(lid, strategyLabel, target), map[string]string{
+					"chain": "output", "dst-address-type": "!local", "connection-state": "new", "connection-mark": "no-mark",
+					"dst-address-list": targetList, "action": "mark-connection", "new-connection-mark": routerMark, "passthrough": "yes", "disabled": egressDisabled,
+				})
+			}
+		}
+		if block {
+			lid := "routing-router-block:" + egress.ID + ":" + familyName
+			add(lid, filterMenu, "activation", routingObjectCommentLabel(lid, strategyLabel, nil), map[string]string{"chain": "output", "connection-mark": routerMark, "action": "drop", "disabled": egressDisabled})
+		} else {
+			lid := "routing-router-routing:" + egress.ID + ":" + familyName
+			add(lid, mangleMenu, "activation", routingObjectCommentLabel(lid, strategyLabel, nil), map[string]string{"chain": "output", "connection-mark": routerMark, "action": "mark-routing", "new-routing-mark": table, "passthrough": "no", "disabled": egressDisabled})
+		}
+	}
 }
 
 func sortRoutingDNSStaticEntries(entries []routingDNSStaticEntry) {
@@ -482,10 +1312,6 @@ func buildRoutingIngressProjections(result *DesiredResult, add func(string, rout
 	for _, rule := range rules {
 		if rule.Enabled && IsDeferredRoutingSource(rule.SourceScope) {
 			appendUniquePlanIssues(&result.Blockers, []PlanIssue{routingSourceInterfaceListAllDeferredIssue(rule.ID)})
-			continue
-		}
-		if rule.Enabled && rule.SourceScope != nil && rule.SourceScope.Kind == RoutingSourceAll {
-			appendUniquePlanIssues(&result.Blockers, []PlanIssue{routingSourceAllDeferredIssue(rule.ID)})
 			continue
 		}
 		if rule.SourceScope != nil {
@@ -933,10 +1759,13 @@ func reorderRoutingConnectionObjects(result *DesiredResult) {
 		return
 	}
 	connectionIndicesByMenu := make(map[string][]int)
+	noFastTrackIndicesByMenu := make(map[string][]int)
 	routingIndicesByMenu := make(map[string][]int)
 	for index, object := range result.Objects {
 		if _, ok := result.routingConnectionOrders[object.LogicalID]; ok && isRoutingPreroutingConnection(object) {
 			connectionIndicesByMenu[object.Menu] = append(connectionIndicesByMenu[object.Menu], index)
+		} else if isTrafficNoFastTrackMark(object) {
+			noFastTrackIndicesByMenu[object.Menu] = append(noFastTrackIndicesByMenu[object.Menu], index)
 		}
 		if isRoutingPreroutingRouting(object) {
 			routingIndicesByMenu[object.Menu] = append(routingIndicesByMenu[object.Menu], index)
@@ -962,19 +1791,30 @@ func reorderRoutingConnectionObjects(result *DesiredResult) {
 			return connectionObjects[i].LogicalID < connectionObjects[j].LogicalID
 		})
 
+		noFastTrackIndices := noFastTrackIndicesByMenu[menu]
+		noFastTrackObjects := make([]DesiredObject, len(noFastTrackIndices))
+		for index, objectIndex := range noFastTrackIndices {
+			noFastTrackObjects[index] = result.Objects[objectIndex]
+		}
+
 		routingIndices := routingIndicesByMenu[menu]
 		routingObjects := make([]DesiredObject, len(routingIndices))
 		for index, objectIndex := range routingIndices {
 			routingObjects[index] = result.Objects[objectIndex]
 		}
 
-		// Keep all source connection matchers ahead of all source routing
-		// mark rules in this mangle menu. This preserves each rule's required
-		// connection -> routing sequence while still making the connection
-		// winner deterministic across egresses.
-		slots := append(append([]int{}, connectionIndices...), routingIndices...)
+		// Keep all source connection/direct/block-guard classifiers in strict
+		// rule Priority order ahead of trailing scheduled-block no-FastTrack
+		// marks, which in turn stay ahead of all mark-routing rules.
+		slots := make([]int, 0, len(connectionIndices)+len(noFastTrackIndices)+len(routingIndices))
+		slots = append(slots, connectionIndices...)
+		slots = append(slots, noFastTrackIndices...)
+		slots = append(slots, routingIndices...)
 		sort.Ints(slots)
-		objects := append(connectionObjects, routingObjects...)
+		objects := make([]DesiredObject, 0, len(slots))
+		objects = append(objects, connectionObjects...)
+		objects = append(objects, noFastTrackObjects...)
+		objects = append(objects, routingObjects...)
 		for index, objectIndex := range slots {
 			objects[index].Order = result.Objects[objectIndex].Order
 			result.Objects[objectIndex] = objects[index]
@@ -983,10 +1823,19 @@ func reorderRoutingConnectionObjects(result *DesiredResult) {
 }
 
 func isRoutingPreroutingConnection(object DesiredObject) bool {
-	if object.Fields["chain"] != "prerouting" || object.Fields["action"] != "mark-connection" || object.Fields["connection-mark"] != "no-mark" {
+	if object.Fields["chain"] != "prerouting" || object.Fields["connection-mark"] != "no-mark" {
 		return false
 	}
-	return object.Menu == string(routeros.MenuIPFirewallMangle) || object.Menu == string(routeros.MenuIPv6FirewallMangle)
+	if object.Menu != string(routeros.MenuIPFirewallMangle) && object.Menu != string(routeros.MenuIPv6FirewallMangle) {
+		return false
+	}
+	action := object.Fields["action"]
+	return action == "mark-connection" || action == "accept"
+}
+
+func isTrafficNoFastTrackMark(object DesiredObject) bool {
+	return strings.HasPrefix(object.LogicalID, "traffic-sched-nofasttrack:") &&
+		(object.Menu == string(routeros.MenuIPFirewallMangle) || object.Menu == string(routeros.MenuIPv6FirewallMangle))
 }
 
 func isRoutingPreroutingRouting(object DesiredObject) bool {

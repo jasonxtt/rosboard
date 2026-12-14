@@ -27,6 +27,14 @@ type SubjectSelectorProps = {
 export function SubjectSelector({ terminals, value = emptySubject, onChange, allowExcluded = false, excludedDisabled = false, requireObservedAddress = false, selectedOnly = false }: SubjectSelectorProps) {
   const [query, setQuery] = useState('')
   const selected = new Map(value.members.map((member) => [member.terminalId, member]))
+  const knownTerminalIDs = useMemo(() => new Set(terminals.map((t) => t.id)), [terminals])
+  const offlineSelectedMembers = useMemo(
+    () => value.members.filter((member) => !knownTerminalIDs.has(member.terminalId)),
+    [knownTerminalIDs, value.members],
+  )
+  const removeMember = (terminalId: string) => {
+    update({ members: value.members.filter((member) => member.terminalId !== terminalId) })
+  }
   const visibleTerminals = useMemo(() => {
     const candidates = terminals.filter((terminal) => {
       // RouterOS 自身的 conntrack 追踪项（routeros:self）不参与规则来源选择
@@ -99,6 +107,19 @@ export function SubjectSelector({ terminals, value = emptySubject, onChange, all
         <>
           <SearchInput value={query} onChange={setQuery} placeholder="搜索名称、IP 或 MAC" ariaLabel="搜索终端" />
           <div className="pol-terminal-list">
+            {offlineSelectedMembers.map((member) => (
+              <div key={`offline:${member.terminalId}`} className="pol-terminal-option pol-terminal-selected">
+                <div className="pol-terminal-main">
+                  <label>
+                    <input type="checkbox" checked onChange={() => removeMember(member.terminalId)} />
+                    <span>
+                      <strong>{member.terminalId}</strong>
+                      <small>当前离线 · {member.binding === 'auto' ? '自动跟随（已保留上次锚点）' : `固定地址：${[...member.pinnedIpv4, ...member.pinnedIpv6].join(', ') || '无'}`}</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            ))}
             {visibleTerminals.map((terminal) => {
               const member = selected.get(terminal.id)
               const addresses = terminalAddresses(terminal, requireObservedAddress)

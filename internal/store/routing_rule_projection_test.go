@@ -441,9 +441,9 @@ func TestRoutingRuleDesiredBlocksOnlyProvenOverlappingIPPolicies(t *testing.T) {
 	if err := repository.SavePendingTargetListVersion(ctx, policyv2.TargetListVersion{ID: "shared-ip-version", TargetListID: target.ID, SHA256: "shared-ip", CompressedYAML: []byte("ip"), State: "pending"}, []policyv2.TargetListRule{{RuleType: "IP-CIDR", Domain: "192.0.2.0/24"}}); err != nil {
 		t.Fatal(err)
 	}
-	for index, egressID := range []string{"wan-a", "wan-b"} {
+	for _, egressID := range []string{"wan-a", "wan-b"} {
 		if _, err := repository.SaveRoutingRule(ctx, policyv2.RoutingRule{
-			ID: "rule-" + egressID, Name: egressID, EgressID: egressID, TargetListIDs: []string{target.ID}, Enabled: true, Priority: index,
+			ID: "rule-" + egressID, Name: egressID, EgressID: egressID, TargetListIDs: []string{target.ID}, Enabled: true, Priority: 10,
 			Subject: policyv2.Subject{Mode: policyv2.SubjectModeAll},
 		}); err != nil {
 			t.Fatal(err)
@@ -743,16 +743,23 @@ func TestRoutingRuleDomainOverlapResolvesByPriorityAndOrdersDNSStatics(t *testin
 	if _, err := repository.SaveTrafficIngress(ctx, []byte(`{"interfaceLists":["LAN"],"interfaces":[]}`)); err != nil {
 		t.Fatal(err)
 	}
-	target, err := repository.SaveTargetList(ctx, policyv2.TargetList{ID: "shared-domain", Name: "Shared Domain", Kind: policyv2.KindDomain, SourceType: policyv2.TargetSourceTypeManual, Enabled: true})
+	targetA, err := repository.SaveTargetList(ctx, policyv2.TargetList{ID: "domain-a", Name: "Domain A", Kind: policyv2.KindDomain, SourceType: policyv2.TargetSourceTypeManual, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.SavePendingTargetListVersion(ctx, policyv2.TargetListVersion{ID: "shared-domain-version", TargetListID: target.ID, SHA256: "shared-domain", CompressedYAML: []byte("domain"), State: "pending"}, []policyv2.TargetListRule{{RuleType: "DOMAIN-SUFFIX", Domain: "youtube.com"}}); err != nil {
+	if err := repository.SavePendingTargetListVersion(ctx, policyv2.TargetListVersion{ID: "domain-a-version", TargetListID: targetA.ID, SHA256: "domain-a", CompressedYAML: []byte("domain"), State: "pending"}, []policyv2.TargetListRule{{RuleType: "DOMAIN-SUFFIX", Domain: "youtube.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	targetB, err := repository.SaveTargetList(ctx, policyv2.TargetList{ID: "domain-b", Name: "Domain B", Kind: policyv2.KindDomain, SourceType: policyv2.TargetSourceTypeManual, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.SavePendingTargetListVersion(ctx, policyv2.TargetListVersion{ID: "domain-b-version", TargetListID: targetB.ID, SHA256: "domain-b", CompressedYAML: []byte("domain"), State: "pending"}, []policyv2.TargetListRule{{RuleType: "DOMAIN-SUFFIX", Domain: "youtube.com"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, rule := range []policyv2.RoutingRule{
-		{ID: "rule-high", Name: "香港线路", EgressID: "wan-a", TargetListIDs: []string{target.ID}, Enabled: true, Priority: 10, Subject: policyv2.Subject{Mode: policyv2.SubjectModeAll}},
-		{ID: "rule-low", Name: "美国线路", EgressID: "wan-b", TargetListIDs: []string{target.ID}, Enabled: true, Priority: 20, Subject: policyv2.Subject{Mode: policyv2.SubjectModeAll}},
+		{ID: "rule-high", Name: "香港线路", EgressID: "wan-a", TargetListIDs: []string{targetA.ID}, Enabled: true, Priority: 10, Subject: policyv2.Subject{Mode: policyv2.SubjectModeAll}},
+		{ID: "rule-low", Name: "美国线路", EgressID: "wan-b", TargetListIDs: []string{targetB.ID}, Enabled: true, Priority: 20, Subject: policyv2.Subject{Mode: policyv2.SubjectModeAll}},
 	} {
 		if _, err := repository.SaveRoutingRule(ctx, rule); err != nil {
 			t.Fatal(err)

@@ -12,6 +12,8 @@ import { DEVICE_SCOPED_VIEWS, MONITORING_ONLY_VIEWS, VIEW_TITLES, type View } fr
  * Page registry — one lazy chunk per feature view. Real pages land in
  * slices 1–4 by replacing the stubs under web/src/pages/.
  */
+const TrafficRulesPage = lazy(() => import('../pages/TrafficRulesPage'))
+
 const pageComponents: Record<View, LazyExoticComponent<ComponentType>> = {
   fleet: lazy(() => import('../pages/FleetPage')),
   overview: lazy(() => import('../pages/OverviewPage')),
@@ -24,8 +26,9 @@ const pageComponents: Record<View, LazyExoticComponent<ComponentType>> = {
   resource: lazy(() => import('../pages/ResourcePage')),
   load: lazy(() => import('../pages/LoadPage')),
   'target-library': lazy(() => import('../pages/TargetLibraryPage')),
-  'policy-routing': lazy(() => import('../pages/PolicyRoutingPage')),
-  'access-control': lazy(() => import('../pages/AccessControlPage')),
+  'traffic-rules': TrafficRulesPage,
+  'policy-routing': TrafficRulesPage,
+  'access-control': TrafficRulesPage,
   recognition: lazy(() => import('../pages/RecognitionPage')),
   containers: lazy(() => import('../pages/ContainersPage')),
   settings: lazy(() => import('../pages/SettingsPage')),
@@ -51,7 +54,7 @@ function ManagementOnlyNotice({ deviceName, view, navigate }: { deviceName: stri
         <EmptyState
           icon="🛠"
           title={`「${deviceName}」未开启状态采集`}
-          description="当前设备处于仅管理模式，不会进行后台实时监控轮询；你可以直接进行容器管理、策略路由、目标库或访问控制设置，或前往设备管理开启状态采集。"
+          description="当前设备处于仅管理模式，不会进行后台实时监控轮询；你可以直接进行容器管理、流量规则或目标库设置，或前往设备管理开启状态采集。"
           actionLabel="去设备管理开启采集"
           onAction={() => navigate('settings')}
         />
@@ -59,11 +62,8 @@ function ManagementOnlyNotice({ deviceName, view, navigate }: { deviceName: stri
           <Button size="sm" onClick={() => navigate('containers')}>
             容器管理
           </Button>
-          <Button size="sm" onClick={() => navigate('policy-routing')}>
-            策略路由
-          </Button>
-          <Button size="sm" onClick={() => navigate('access-control')}>
-            访问控制
+          <Button size="sm" onClick={() => navigate('traffic-rules')}>
+            流量规则
           </Button>
           <Button size="sm" onClick={() => navigate('target-library')}>
             目标库

@@ -26,6 +26,14 @@ func (s *Server) servePolicyRoutingRules(writer http.ResponseWriter, request *ht
 			writePolicyJson(writer, http.StatusMethodNotAllowed, map[string]any{"error": "不支持的请求方法"})
 		}
 	case 2:
+		if parts[1] == "reorder" {
+			if request.Method != http.MethodPost {
+				writePolicyJson(writer, http.StatusMethodNotAllowed, map[string]any{"error": "不支持的请求方法"})
+				return
+			}
+			s.reorderPolicyRoutingRules(writer, request)
+			return
+		}
 		switch request.Method {
 		case http.MethodGet:
 			s.getPolicyRoutingRule(writer, request, parts[1])
@@ -46,6 +54,7 @@ func (s *Server) listPolicyRoutingRules(writer http.ResponseWriter, request *htt
 	if !ok {
 		return
 	}
+	_ = device.repository.EnsureUnifiedTrafficRulesMigrated(request.Context())
 	rules, err := device.repository.ListRoutingRules(request.Context())
 	if err != nil {
 		writePolicyJson(writer, http.StatusServiceUnavailable, map[string]any{"code": "routing_rules_unavailable", "error": err.Error()})
@@ -56,7 +65,8 @@ func (s *Server) listPolicyRoutingRules(writer http.ResponseWriter, request *htt
 
 type routingRuleSavePayload struct {
 	policyv2.RoutingRule
-	DeferApply               bool `json:"deferApply"`
+	DeferApply               bool                `json:"deferApply"`
+	InternetEgresses         map[string][]string `json:"internetEgresses,omitempty"`
 	includeKeywordDomainsSet bool
 }
 
@@ -103,15 +113,37 @@ func (s *Server) canonicalizeRoutingRuleSubject(ctx context.Context, device poli
 	for index := range members {
 		member := &members[index]
 		member.TerminalID = strings.TrimSpace(member.TerminalID)
+		member.Binding = strings.TrimSpace(member.Binding)
+		previous, hadPrevious := routingRuleSubjectMember(existing, member.TerminalID)
 		terminal, found := accessTerminalByID(terminals, member.TerminalID)
 		if !found {
+			if member.Binding == subject.BindingAuto && hadPrevious && previous.Binding == subject.BindingAuto && previous.AnchorMAC != "" {
+				// Preserve trusted anchor and last projection when an existing auto-follow
+				// terminal is temporarily absent during rule edits (e.g. schedule update).
+				member.AnchorMAC = previous.AnchorMAC
+				member.PinnedIPv4, member.PinnedIPv6 = []string{}, []string{}
+				member.LastIPv4 = append([]string{}, previous.LastIPv4...)
+				member.LastIPv6 = append([]string{}, previous.LastIPv6...)
+				continue
+			}
+			if member.Binding == subject.BindingFixed && hadPrevious && previous.Binding == subject.BindingFixed {
+				pinnedIPv4, err := subject.NormalizeAddresses(member.PinnedIPv4, true)
+				if err != nil {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "invalid_pinned_address", message: err.Error()}
+				}
+				pinnedIPv6, err := subject.NormalizeAddresses(member.PinnedIPv6, false)
+				if err != nil {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "invalid_pinned_address", message: err.Error()}
+				}
+				if sameAccessAddresses(pinnedIPv4, previous.PinnedIPv4) && sameAccessAddresses(pinnedIPv6, previous.PinnedIPv6) {
+					member.PinnedIPv4, member.PinnedIPv6 = pinnedIPv4, pinnedIPv6
+					member.AnchorMAC = ""
+					continue
+				}
+			}
 			return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_unavailable", message: "设备当前不在监控快照中，无法确认其可用 IP 地址；请等待设备上线后重试"}
 		}
 		ipv4, ipv6 := policyv2.RoutingUsableTerminalAddresses(terminal)
-		if len(ipv4)+len(ipv6) == 0 {
-			return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_no_address", message: "该设备当前没有可用 IP 地址，无法作为策略来源；请使用手动地址/CIDR或等待设备上线"}
-		}
-		member.Binding = strings.TrimSpace(member.Binding)
 		switch member.Binding {
 		case subject.BindingAuto:
 			anchor := ""
@@ -119,13 +151,29 @@ func (s *Server) canonicalizeRoutingRuleSubject(ctx context.Context, device poli
 				anchor, _ = accesscontrol.NormalizeMAC(terminal.MACAddress)
 			}
 			if anchor != "" {
+				if hadPrevious && previous.Binding == subject.BindingAuto && previous.AnchorMAC != "" && anchor != previous.AnchorMAC {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_identity_changed", message: "自动跟随设备的身份已变化，请重新确认终端后再保存"}
+				}
+				if len(ipv4)+len(ipv6) == 0 && (!hadPrevious || previous.Binding != subject.BindingAuto || previous.AnchorMAC != anchor) {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_no_address", message: "该设备当前没有可用 IP 地址，无法作为策略来源；请使用手动地址/CIDR或等待设备上线"}
+				}
 				member.AnchorMAC = anchor
 				member.PinnedIPv4, member.PinnedIPv6 = []string{}, []string{}
-				if previous, ok := routingRuleSubjectMember(existing, member.TerminalID); ok && previous.Binding == subject.BindingAuto && previous.AnchorMAC == anchor {
+				if hadPrevious && previous.Binding == subject.BindingAuto && previous.AnchorMAC == anchor {
 					member.LastIPv4 = append([]string{}, previous.LastIPv4...)
 					member.LastIPv6 = append([]string{}, previous.LastIPv6...)
 				}
 				continue
+			}
+			if hadPrevious && previous.Binding == subject.BindingAuto && previous.AnchorMAC != "" {
+				member.AnchorMAC = previous.AnchorMAC
+				member.PinnedIPv4, member.PinnedIPv6 = []string{}, []string{}
+				member.LastIPv4 = append([]string{}, previous.LastIPv4...)
+				member.LastIPv6 = append([]string{}, previous.LastIPv6...)
+				continue
+			}
+			if len(ipv4)+len(ipv6) == 0 {
+				return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_no_address", message: "该设备当前没有可用 IP 地址，无法作为策略来源；请使用手动地址/CIDR或等待设备上线"}
 			}
 			member.Binding = subject.BindingFixed
 			member.AnchorMAC = ""
@@ -143,10 +191,17 @@ func (s *Server) canonicalizeRoutingRuleSubject(ctx context.Context, device poli
 			}
 			member.PinnedIPv4, member.PinnedIPv6 = pinnedIPv4, pinnedIPv6
 			member.AnchorMAC = ""
-			observed := terminal
-			observed.IPv4, observed.IPv6 = ipv4, ipv6
-			if err := validatePinnedAddresses(accesscontrol.RuleMember{PinnedIPv4: pinnedIPv4, PinnedIPv6: pinnedIPv6}, observed); err != nil {
-				return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "invalid_pinned_address", message: err.Error()}
+			unchangedFixed := hadPrevious && previous.Binding == subject.BindingFixed &&
+				sameAccessAddresses(pinnedIPv4, previous.PinnedIPv4) && sameAccessAddresses(pinnedIPv6, previous.PinnedIPv6)
+			if !unchangedFixed {
+				if len(ipv4)+len(ipv6) == 0 {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "terminal_no_address", message: "该设备当前没有可用 IP 地址，无法作为策略来源；请使用手动地址/CIDR或等待设备上线"}
+				}
+				observed := terminal
+				observed.IPv4, observed.IPv6 = ipv4, ipv6
+				if err := validatePinnedAddresses(accesscontrol.RuleMember{PinnedIPv4: pinnedIPv4, PinnedIPv6: pinnedIPv6}, observed); err != nil {
+					return policyv2.RoutingRule{}, &routingRuleSubjectError{code: "invalid_pinned_address", message: err.Error()}
+				}
 			}
 		}
 	}
@@ -191,6 +246,7 @@ func (s *Server) savePolicyRoutingRule(writer http.ResponseWriter, request *http
 	if !s.requirePolicyWriteAccess(writer, request, device.device) {
 		return
 	}
+	_ = device.repository.EnsureUnifiedTrafficRulesMigrated(request.Context())
 	var payload routingRuleSavePayload
 	if err := decodeJSONBody(writer, request, &payload); err != nil {
 		return
@@ -200,6 +256,12 @@ func (s *Server) savePolicyRoutingRule(writer http.ResponseWriter, request *http
 	}
 	if payload.RoutingRule.ID == "" {
 		payload.RoutingRule.ID = uuid.NewString()
+	}
+	if !payload.RoutingRule.UsesEgress() {
+		payload.RoutingRule.EgressID = ""
+	}
+	if payload.RoutingRule.IsInternetTarget() {
+		payload.RoutingRule.TargetListIDs = nil
 	}
 	canonicalSourceCompatibilityWrite := false
 	if current, currentErr := device.repository.GetRoutingRule(request.Context(), payload.RoutingRule.ID); currentErr == nil {
@@ -230,7 +292,19 @@ func (s *Server) savePolicyRoutingRule(writer http.ResponseWriter, request *http
 		return
 	}
 	if !payload.DeferApply && s.policy != nil && s.policy.ApplierFor(device.device.ID) != nil {
-		job, applyErr := s.policy.GenerateAndApply(request.Context(), device.device.ID, "routing-rule-save")
+		plan, planErr := s.policy.GeneratePlanWithOptions(request.Context(), device.device.ID, "routing-rule-save", policyv2.PlanOptions{InternetEgresses: payload.InternetEgresses})
+		if planErr != nil {
+			status, code := policyPlanApplyError(planErr)
+			writePolicyJson(writer, status, map[string]any{"code": code, "error": planErr.Error(), "rule": rule, "desiredSaved": true})
+			return
+		}
+		if len(plan.Plan.Blockers) > 0 {
+			blockedErr := accessPlanBlockedError{blockers: plan.Plan.Blockers, candidates: plan.Plan.InternetEgressCandidates}
+			status, code := accessRulePlanApplyError(blockedErr)
+			writePolicyJson(writer, status, accessPlanErrorPayload(blockedErr, map[string]any{"code": code, "error": blockedErr.Error(), "rule": rule, "desiredSaved": true}))
+			return
+		}
+		job, applyErr := s.policy.ApplyPlanWithHash(request.Context(), device.device.ID, plan.PlanID, plan.PlanHash)
 		if applyErr != nil {
 			status, code := policyPlanApplyError(applyErr)
 			// Desired state was already committed; the UI must distinguish
@@ -244,6 +318,62 @@ func (s *Server) savePolicyRoutingRule(writer http.ResponseWriter, request *http
 	writePolicyJson(writer, http.StatusOK, rule)
 }
 
+func (s *Server) reorderPolicyRoutingRules(writer http.ResponseWriter, request *http.Request) {
+	device, ok := s.resolvePolicyDevice(writer, request)
+	if !ok {
+		return
+	}
+	if !s.requirePolicyWriteAccess(writer, request, device.device) {
+		return
+	}
+	_ = device.repository.EnsureUnifiedTrafficRulesMigrated(request.Context())
+	var payload struct {
+		RuleOrder        []string            `json:"ruleOrder"`
+		DeferApply       bool                `json:"deferApply"`
+		InternetEgresses map[string][]string `json:"internetEgresses,omitempty"`
+	}
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
+		return
+	}
+	if len(payload.RuleOrder) == 0 {
+		writePolicyJson(writer, http.StatusBadRequest, map[string]any{"code": "invalid_rule_order", "error": "请提供有效的规则顺序列表"})
+		return
+	}
+	release, acquired := s.acquireRoutingRuleWrite(writer, device.device.ID)
+	if !acquired {
+		return
+	}
+	rules, err := device.repository.ReorderRoutingRules(request.Context(), payload.RuleOrder)
+	release()
+	if err != nil {
+		writeRoutingRuleSaveError(writer, err)
+		return
+	}
+	if !payload.DeferApply && s.policy != nil && s.policy.ApplierFor(device.device.ID) != nil {
+		plan, planErr := s.policy.GeneratePlanWithOptions(request.Context(), device.device.ID, "routing-rule-reorder", policyv2.PlanOptions{InternetEgresses: payload.InternetEgresses})
+		if planErr != nil {
+			status, code := policyPlanApplyError(planErr)
+			writePolicyJson(writer, status, map[string]any{"code": code, "error": planErr.Error(), "rules": rules, "desiredSaved": true})
+			return
+		}
+		if len(plan.Plan.Blockers) > 0 {
+			blockedErr := accessPlanBlockedError{blockers: plan.Plan.Blockers, candidates: plan.Plan.InternetEgressCandidates}
+			status, code := accessRulePlanApplyError(blockedErr)
+			writePolicyJson(writer, status, accessPlanErrorPayload(blockedErr, map[string]any{"code": code, "error": blockedErr.Error(), "rules": rules, "desiredSaved": true}))
+			return
+		}
+		job, applyErr := s.policy.ApplyPlanWithHash(request.Context(), device.device.ID, plan.PlanID, plan.PlanHash)
+		if applyErr != nil {
+			status, code := policyPlanApplyError(applyErr)
+			writePolicyJson(writer, status, map[string]any{"code": code, "error": applyErr.Error(), "rules": rules, "desiredSaved": true})
+			return
+		}
+		writePolicyJson(writer, http.StatusAccepted, map[string]any{"rules": rules, "job": job, "jobId": job.ID})
+		return
+	}
+	writePolicyJson(writer, http.StatusOK, map[string]any{"rules": rules})
+}
+
 func (s *Server) deletePolicyRoutingRule(writer http.ResponseWriter, request *http.Request, id string) {
 	device, ok := s.resolvePolicyDevice(writer, request)
 	if !ok {
@@ -252,6 +382,7 @@ func (s *Server) deletePolicyRoutingRule(writer http.ResponseWriter, request *ht
 	if !s.requirePolicyWriteAccess(writer, request, device.device) {
 		return
 	}
+	_ = device.repository.EnsureUnifiedTrafficRulesMigrated(request.Context())
 	revision := queryRevision(request)
 	if revision < 0 {
 		writePolicyJson(writer, http.StatusBadRequest, map[string]any{"code": "invalid_revision", "error": "revision 参数必须是非负数"})

@@ -550,12 +550,25 @@ func (r *PolicyRepository) ListTargetListRules(ctx context.Context, versionID st
 
 func (r *PolicyRepository) targetListUsage(ctx context.Context, id string) (policyv2.TargetListUsage, error) {
 	var usage policyv2.TargetListUsage
-	if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&usage.AccessRuleCount); err != nil {
-		return policyv2.TargetListUsage{}, fmt.Errorf("count target list access references: %w", err)
+	unifiedMigrated, err := unifiedTrafficRulesMigratedDB(ctx, r.store.db)
+	if err != nil {
+		return policyv2.TargetListUsage{}, err
 	}
 	authority, err := r.RoutingAuthority(ctx)
 	if err != nil {
 		return policyv2.TargetListUsage{}, err
+	}
+	if unifiedMigrated {
+		if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM policy_v2_routing_rule_targets t JOIN policy_v2_routing_rules r ON r.id = t.rule_id WHERE t.target_id = ? AND r.action = ?`, id, policyv2.RuleActionBlock).Scan(&usage.AccessRuleCount); err != nil {
+			return policyv2.TargetListUsage{}, fmt.Errorf("count target list block rule references: %w", err)
+		}
+		if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM policy_v2_routing_rule_targets t JOIN policy_v2_routing_rules r ON r.id = t.rule_id WHERE t.target_id = ? AND r.action <> ?`, id, policyv2.RuleActionBlock).Scan(&usage.RoutingRuleCount); err != nil {
+			return policyv2.TargetListUsage{}, fmt.Errorf("count target list routing rule references: %w", err)
+		}
+		return usage, nil
+	}
+	if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&usage.AccessRuleCount); err != nil {
+		return policyv2.TargetListUsage{}, fmt.Errorf("count target list access references: %w", err)
 	}
 	query := `SELECT count(*) FROM policy_v2_sources WHERE id = ? AND egress_id <> '' AND pending_delete = 0`
 	message := "count target list legacy routing references"
@@ -570,19 +583,25 @@ func (r *PolicyRepository) targetListUsage(ctx context.Context, id string) (poli
 }
 
 func (r *PolicyRepository) TargetConsumerDomains(ctx context.Context, id string) (policyv2.TargetConsumerDomains, error) {
+	unifiedMigrated, err := unifiedTrafficRulesMigratedDB(ctx, r.store.db)
+	if err != nil {
+		return policyv2.TargetConsumerDomains{}, err
+	}
 	authority, err := r.RoutingAuthority(ctx)
 	if err != nil {
 		return policyv2.TargetConsumerDomains{}, err
 	}
 	result := policyv2.TargetConsumerDomains{}
-	var accessReferences int
-	if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&accessReferences); err != nil {
-		return policyv2.TargetConsumerDomains{}, fmt.Errorf("count target list access consumers: %w", err)
+	if !unifiedMigrated {
+		var accessReferences int
+		if err := r.store.db.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&accessReferences); err != nil {
+			return policyv2.TargetConsumerDomains{}, fmt.Errorf("count target list access consumers: %w", err)
+		}
+		result.Access = accessReferences > 0
 	}
-	result.Access = accessReferences > 0
 	var routingReferences int
 	query := `SELECT count(*) FROM policy_v2_sources WHERE id = ? AND trim(egress_id) <> '' AND pending_delete = 0`
-	if authority == policyv2.RoutingRuleAuthorityV1 {
+	if authority == policyv2.RoutingRuleAuthorityV1 || unifiedMigrated {
 		query = `SELECT count(*) FROM policy_v2_routing_rule_targets WHERE target_id = ?`
 	}
 	if err := r.store.db.QueryRowContext(ctx, query, id).Scan(&routingReferences); err != nil {
@@ -593,9 +612,15 @@ func (r *PolicyRepository) TargetConsumerDomains(ctx context.Context, id string)
 }
 
 func targetConsumerDomainsTx(ctx context.Context, tx *sql.Tx, deviceID, id string) (policyv2.TargetConsumerDomains, error) {
-	var accessReferences int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, deviceID, id).Scan(&accessReferences); err != nil {
+	unifiedMigrated, err := unifiedTrafficRulesMigratedDB(ctx, tx)
+	if err != nil {
 		return policyv2.TargetConsumerDomains{}, err
+	}
+	var accessReferences int
+	if !unifiedMigrated {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, deviceID, id).Scan(&accessReferences); err != nil {
+			return policyv2.TargetConsumerDomains{}, err
+		}
 	}
 	var routingReferences int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM policy_v2_routing_rule_targets WHERE target_id = ?`, id).Scan(&routingReferences); err != nil {
@@ -606,7 +631,7 @@ func targetConsumerDomainsTx(ctx context.Context, tx *sql.Tx, deviceID, id strin
 	if authorityErr != nil && !errors.Is(authorityErr, sql.ErrNoRows) {
 		return policyv2.TargetConsumerDomains{}, authorityErr
 	}
-	if authority != policyv2.RoutingRuleAuthorityV1 && routingReferences == 0 {
+	if authority != policyv2.RoutingRuleAuthorityV1 && !unifiedMigrated && routingReferences == 0 {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM policy_v2_sources WHERE id = ? AND trim(egress_id) <> '' AND pending_delete = 0`, id).Scan(&routingReferences); err != nil {
 			return policyv2.TargetConsumerDomains{}, err
 		}
@@ -758,9 +783,15 @@ func (r *PolicyRepository) DeleteSource(ctx context.Context, id string, revision
 	if revision != currentRevision {
 		return policyv2.ErrRevisionStale
 	}
+	unifiedMigrated, err := unifiedTrafficRulesMigratedDB(ctx, tx)
+	if err != nil {
+		return err
+	}
 	var accessReferences int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&accessReferences); err != nil {
-		return fmt.Errorf("check access-control source references: %w", err)
+	if !unifiedMigrated {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM access_rule_sources WHERE device_id = ? AND source_id = ?`, r.store.deviceID, id).Scan(&accessReferences); err != nil {
+			return fmt.Errorf("check access-control source references: %w", err)
+		}
 	}
 	var routingReferences int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM policy_v2_routing_rule_targets WHERE target_id = ?`, id).Scan(&routingReferences); err != nil {
@@ -1077,6 +1108,10 @@ func (r *PolicyRepository) CommitRoutingApply(ctx context.Context, desiredRevisi
 }
 
 func (r *PolicyRepository) CommitRoutingApplyWithJobState(ctx context.Context, desiredRevision int64, appliedHash string, job policyv2.ApplyJob, promotions []policyv2.TargetVersionPromotion, terminal bool) error {
+	return r.CommitUnifiedApplyWithJobState(ctx, desiredRevision, appliedHash, job, nil, promotions, terminal)
+}
+
+func (r *PolicyRepository) CommitUnifiedApplyWithJobState(ctx context.Context, desiredRevision int64, appliedHash string, job policyv2.ApplyJob, resolutions []accesscontrol.MemberResolution, promotions []policyv2.TargetVersionPromotion, terminal bool) error {
 	tx, err := r.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1088,6 +1123,9 @@ func (r *PolicyRepository) CommitRoutingApplyWithJobState(ctx context.Context, d
 	}
 	if currentRevision != desiredRevision {
 		return policyv2.ErrRevisionStale
+	}
+	if err := saveRoutingRuleMemberResolutionsTx(ctx, tx, resolutions); err != nil {
+		return err
 	}
 	if err := promoteTargetVersionsTx(ctx, tx, promotions); err != nil {
 		return err

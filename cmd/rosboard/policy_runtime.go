@@ -43,6 +43,9 @@ func syncDevicePolicyRuntime(device config.DeviceConfig, storage *store.Store, m
 		return err
 	}
 	repo := deviceStore.PolicyRepository()
+	if err := repo.EnsureUnifiedTrafficRulesMigrated(context.Background()); err != nil {
+		return err
+	}
 	reader := routeros.NewClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
 	mutation := routeros.NewMutationClient(device.RouterOS.BaseURL, device.RouterOS.Username, device.RouterOS.Password)
 	mutation.SetWriteGate(beforeWrite)
