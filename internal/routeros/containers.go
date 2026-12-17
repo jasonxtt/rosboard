@@ -58,7 +58,7 @@ func (c *Client) ContainerRead(ctx context.Context, menu ContainerMenu) ([]Route
 	case ContainerMounts:
 		props = ".id,comment,list,name,src,dst,mode"
 	case ContainerResource:
-		props = "version,architecture-name"
+		props = "version,architecture-name,free-hdd-space"
 	case ContainerFiles:
 		props = ".id,name,type,size"
 	case ContainerLogs:

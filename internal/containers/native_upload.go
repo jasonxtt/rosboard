@@ -71,7 +71,7 @@ func (s *Service) UploadArchive(ctx context.Context, d config.DeviceConfig, gate
 	}
 	archive.ID = uuid.NewString()
 	archive.SHA256 = hex.EncodeToString(hash.Sum(nil))
-	archive.RemotePath = path.Join("/", disk.Name, "rosboard", "images", archive.ID+".tar")
+	archive.RemotePath = storagePath(disk.Name, "images", archive.ID+".tar")
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return ImageArchive{}, err
 	}

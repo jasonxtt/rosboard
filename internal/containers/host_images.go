@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -94,7 +93,7 @@ func (s *Service) hostImagePlan(ctx context.Context, d config.DeviceConfig, step
 		if e != nil {
 			return nil, e
 		}
-		return &generatedImage{Snapshot: &snapshot, Artifact: imagepull.Artifact{Reference: reference, Platform: arch.OS + "/" + arch.Architecture}, Revision: snapshot.Revision, TransferIdentity: transferIdentity(d), Transfer: routeros.PreparedTransfer{Path: path.Join("/", disk, "rosboard/images/jobs", id, "image.tar")}, Root: step.Fields["root-dir"], Owner: step.Fields["comment"], FinalOwner: finalOwner}, nil
+		return &generatedImage{Snapshot: &snapshot, Artifact: imagepull.Artifact{Reference: reference, Platform: arch.OS + "/" + arch.Architecture}, Revision: snapshot.Revision, TransferIdentity: transferIdentity(d), Transfer: routeros.PreparedTransfer{Path: storagePath(disk, "images", "jobs", id, "image.tar")}, Root: step.Fields["root-dir"], Owner: step.Fields["comment"], FinalOwner: finalOwner}, nil
 	}
 	return nil, nil
 }
