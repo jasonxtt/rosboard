@@ -842,6 +842,16 @@ func (s *Service) executeNative(d config.DeviceConfig, n *nativeDevice, r *nativ
 									n.mu.Unlock()
 									return
 								}
+								// A start that already exited never reaches running; fail
+								// fast once the brief stopped-before-starting window passed.
+								if about := row[".about"]; step.Command == "start" && attempt >= 3 && containerStatus(row) == "stopped" && strings.Contains(about, "exited") {
+									failure = true
+									n.mu.Lock()
+									r.Pending = false
+									r.Job.Error = "容器启动后已退出：" + about
+									n.mu.Unlock()
+									return
+								}
 							}
 						}
 					}

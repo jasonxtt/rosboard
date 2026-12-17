@@ -35,7 +35,7 @@ func (c *Client) ContainerRead(ctx context.Context, menu ContainerMenu) ([]Route
 	menuPath := string(menu)
 	switch menu {
 	case ContainerList:
-		props = ".id,comment,name,remote-image,file,tag,interface,root-dir,cmd,entrypoint,user,workdir,start-on-boot,logging,restart-policy,cpu-list,cpu-usage,memory-usage,memory-current,memory-high,memory-max,running,healthy,unhealthy,stopped,starting,starting-with-healthcheck,stopping,extracting,downloading,downloading/extracting,download/extract failed,error,status,envlists,envlist,mountlists,mounts,healthcheck-cmd,healthcheck-interval,healthcheck-timeout,healthcheck-retries,healthcheck-start-period,default-cmd,default-entrypoint,default-user,default-workdir,default-healthcheck-cmd"
+		props = ".id,.about,comment,name,remote-image,file,tag,interface,root-dir,cmd,entrypoint,user,workdir,start-on-boot,logging,restart-policy,cpu-list,cpu-usage,memory-usage,memory-current,memory-high,memory-max,running,healthy,unhealthy,stopped,starting,starting-with-healthcheck,stopping,extracting,downloading,downloading/extracting,download/extract failed,error,status,envlists,envlist,mountlists,mounts,healthcheck-cmd,healthcheck-interval,healthcheck-timeout,healthcheck-retries,healthcheck-start-period,default-cmd,default-entrypoint,default-user,default-workdir,default-healthcheck-cmd"
 	case ContainerConfig:
 		props = "memory-high,memory-max"
 	case ContainerRegistryConfig:
