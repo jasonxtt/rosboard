@@ -2048,7 +2048,7 @@ for (const [name, presentation, surfaceClass, tableClass] of [
       assert.equal(document.querySelector('.ct-brand'), null)
       assert.equal(document.querySelector('.ct-stats .ct-card'), null)
       assert.equal(document.querySelector('.ct-help'), null)
-      assert.equal(document.querySelector('[aria-label="日志 dns"]')!.textContent?.trim(), '📋')
+      assert.ok(document.querySelector('[aria-label="日志 dns"] > .ct-glyph > svg'))
       // flat icon row: no overflow menu, every icon explains itself via data-tip
       assert.equal(document.querySelector('.ct-more'), null)
       const restart = document.querySelector<HTMLButtonElement>('[aria-label="重启 dns"]')!
