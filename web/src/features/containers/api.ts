@@ -128,6 +128,7 @@ function parseOptions(v: unknown): Options {
         name: safeString(d.name),
         freeBytes: safeNumber(d.freeBytes),
         writable: safeBoolean(d.writable),
+        system: safeBoolean(d.system),
       }
     }),
     memoryHigh: safeString(o.memoryHigh),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,6 +165,17 @@ func (s *Service) readSnapshot(ctx context.Context, d config.DeviceConfig) (Snap
 		name = strings.Trim(name, "/")
 		result.Options.Disks = append(result.Options.Disks, Disk{Name: name, FreeBytes: byteCount(row["free"]), Writable: name != "" && !isTrue(row["disabled"]) && !isTrue(row["formatting"]) && !isTrue(row["empty"]) && (row["mounted"] == "" || isTrue(row["mounted"])) && (row["fs"] != "" || row["type"] == "ext4")})
 	}
+	// Without a usable data disk, fall back to RouterOS system storage under
+	// the dedicated /rosboard folder so the existing disk rules still apply.
+	hasDataDisk := false
+	for _, disk := range result.Options.Disks {
+		hasDataDisk = hasDataDisk || disk.Writable
+	}
+	for _, row := range data[routeros.ContainerResource] {
+		if free := byteCount(row["free-hdd-space"]); !hasDataDisk && free > 0 {
+			result.Options.Disks = append(result.Options.Disks, Disk{Name: SystemDiskName, FreeBytes: free, Writable: true, System: true})
+		}
+	}
 	for _, veth := range data[routeros.ContainerVETH] {
 		for _, address := range strings.Split(veth["address"], ",") {
 			result.Options.UsedIPs = append(result.Options.UsedIPs, address)
@@ -310,6 +322,21 @@ func containerStatus(row routeros.RouterOSObject) string {
 	}
 	return "unknown"
 }
+
+// SystemDiskName is the pseudo-disk for RouterOS system storage; its root is
+// the /rosboard folder itself.
+const SystemDiskName = "rosboard"
+
+// storagePath places rosboard-managed files under /<disk>/rosboard, or
+// directly under /rosboard on system storage.
+func storagePath(disk string, elem ...string) string {
+	parts := []string{"/", disk}
+	if disk != SystemDiskName {
+		parts = append(parts, "rosboard")
+	}
+	return path.Join(append(parts, elem...)...)
+}
+
 func byteCount(value string) int64 {
 	value = strings.TrimSpace(value)
 	for _, u := range []struct {

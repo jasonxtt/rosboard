@@ -18,6 +18,7 @@ type nativeFake struct {
 	writes  int
 	unknown bool
 	block   chan struct{}
+	exitOn  string
 }
 
 func (f *nativeFake) ContainerRead(_ context.Context, m routeros.ContainerMenu) ([]routeros.RouterOSObject, error) {
@@ -90,6 +91,10 @@ func (f *nativeFake) ContainerCommand(ctx context.Context, m routeros.ContainerM
 					}
 				}
 			case "start":
+				if f.exitOn != "" {
+					row[".about"] = f.exitOn
+					break
+				}
 				delete(row, "stopped")
 				row["running"] = "true"
 			case "stop":
@@ -508,5 +513,57 @@ func TestNativeArchiveUpdateRequiresAndUsesNewArchive(t *testing.T) {
 	rows := f.rows[routeros.ContainerList]
 	if len(rows) != 1 || rows[0]["file"] != "sata1/rosboard/images/new-archive.tar" || rows[0]["name"] != name {
 		t.Fatalf("container was not replaced from the new archive: %+v", rows)
+	}
+}
+
+func TestNativeStartFailsFastWhenContainerExits(t *testing.T) {
+	s, d, f := nativeFixture(t)
+	f.exitOn = "exited with status 255: execvp /bin/app: No such file or directory"
+	j, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "create", RequestID: "exit-on-start", Draft: draftFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	for j.State == "queued" || j.State == "running" {
+		if time.Since(started) > 15*time.Second {
+			t.Fatalf("start did not fail fast: %+v", j)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if j, err = s.NativeJob(d, j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j.State != "failed" || !strings.Contains(j.Error, f.exitOn) {
+		t.Fatalf("expected failed job with exit reason, got %+v", j)
+	}
+}
+
+func TestNativeRecoverPendingStartOfExitedContainerFails(t *testing.T) {
+	s, d, f := nativeFixture(t)
+	f.exitOn = "exited with status 255: execvp /bin/app: No such file or directory"
+	j, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "create", RequestID: "recover-exit", Draft: draftFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j.State == "queued" || j.State == "running" {
+		time.Sleep(50 * time.Millisecond)
+		if j, err = s.NativeJob(d, j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate a job left unknown while its start command was pending.
+	n, _ := s.nativeDevice(d)
+	n.mu.Lock()
+	r := n.state.Jobs[j.ID]
+	r.Pending = true
+	r.Job.State = "unknown"
+	r.Job.Error = ""
+	n.mu.Unlock()
+	if _, err = s.RecoverNative(d, nil, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	j = waitNative(t, s, d, j.ID)
+	if j.State != "failed" || !strings.Contains(j.Error, f.exitOn) {
+		t.Fatalf("expected recovery to fail with exit reason, got %+v", j)
 	}
 }
