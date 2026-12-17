@@ -4,6 +4,7 @@ import { formatRelativeTime } from '../lib/format'
 import { usePolling } from '../shell/usePolling'
 import { useShell } from '../shell/useShell'
 import { Badge } from '../ui/Badge'
+import { ActionIcon } from '../ui/ActionIcon'
 import type { BadgeTone } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
@@ -363,7 +364,7 @@ export default function AccessControlPage() {
               setEditing(rule)
             }}
           >
-            ✎
+            <ActionIcon name="edit" />
           </button>
           <button
             type="button"
@@ -376,7 +377,7 @@ export default function AccessControlPage() {
               setDeleting(rule)
             }}
           >
-            🗑
+            <ActionIcon name="delete" />
           </button>
         </span>
       ),

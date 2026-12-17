@@ -297,7 +297,7 @@
   border: 0; background: transparent; color: var(--ct-accent);
   padding: 0 6px; min-height: 38px; height: 38px; border-radius: var(--ct-control-radius); font-weight: 500; font-size: 14px;
 }
-.ct .ct-glyph {
+.ct .action-glyph {
   display: inline-flex;
   vertical-align: middle;
 }

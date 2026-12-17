@@ -444,6 +444,12 @@ time,
     color var(--motion-fast);
 }
 
+/* inline SVG glyph from ui/ActionIcon inside icon buttons */
+.action-glyph {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
 .icon-btn:hover {
   background: var(--glass-2);
   color: var(--ink);

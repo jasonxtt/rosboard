@@ -464,11 +464,6 @@
   font-size: 14px;
 }
 
-.ct .ct-glyph {
-  display: inline-flex;
-  vertical-align: middle;
-}
-
 .ct .ct-row-actions button.ct-icon:hover:not(:disabled) {
   background: var(--glass-2);
   color: var(--ink);

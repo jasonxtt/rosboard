@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { DragEvent } from 'react'
-import { Badge, StatusDot, Toggle, Tooltip } from '../../ui'
+import { ActionIcon, Badge, StatusDot, Toggle, Tooltip } from '../../ui'
 import type { DeviceStatus } from '../../lib/types'
 import type { SettingsDevice } from './api'
 import { AccountBadge } from './AccountBadge'
@@ -143,7 +143,7 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onDelete
                 </span>
               </Tooltip>
               <button type="button" className="icon-btn" aria-label={`编辑设备 ${device.name}`} title="编辑" disabled={busy} onClick={() => onEdit(device)}>
-                ✎
+                <ActionIcon name="edit" />
               </button>
               <button
                 type="button"
@@ -153,7 +153,7 @@ export function DeviceList({ devices, statuses, busy, onEdit, onToggle, onDelete
                 disabled={busy}
                 onClick={() => onDelete(device)}
               >
-                🗑
+                <ActionIcon name="delete" />
               </button>
             </div>
           </div>
