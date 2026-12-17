@@ -494,6 +494,20 @@ func equivalent(k, actual, wanted string) bool {
 	}
 	return false
 }
+
+// exitedAfterStart returns the exit reason when a start step's container is
+// stopped with an exit recorded by RouterOS.
+func exitedAfterStart(step nativeStep, rows []routeros.RouterOSObject) string {
+	if step.Menu != routeros.ContainerList || step.Command != "start" {
+		return ""
+	}
+	for _, row := range findRows(rows, step.Match) {
+		if about := row[".about"]; containerStatus(row) == "stopped" && strings.Contains(about, "exited") {
+			return about
+		}
+	}
+	return ""
+}
 func findRows(rows []routeros.RouterOSObject, fields map[string]string) []routeros.RouterOSObject {
 	matches := []routeros.RouterOSObject{}
 	for _, row := range rows {
@@ -706,6 +720,14 @@ func (s *Service) executeNative(d config.DeviceConfig, n *nativeDevice, r *nativ
 			return
 		}
 		if pending {
+			if about := exitedAfterStart(step, rows); !confirmed && about != "" {
+				n.mu.Lock()
+				r.Pending = false
+				r.Job.Error = "容器启动后已退出：" + about
+				n.mu.Unlock()
+				failure = true
+				return
+			}
 			if !confirmed {
 				failure = true
 				unknown = true
@@ -842,6 +864,16 @@ func (s *Service) executeNative(d config.DeviceConfig, n *nativeDevice, r *nativ
 									n.mu.Unlock()
 									return
 								}
+							}
+							// A start that already exited never reaches running; fail
+							// fast once the brief stopped-before-starting window passed.
+							if about := exitedAfterStart(step, rows); attempt >= 3 && about != "" {
+								failure = true
+								n.mu.Lock()
+								r.Pending = false
+								r.Job.Error = "容器启动后已退出：" + about
+								n.mu.Unlock()
+								return
 							}
 						}
 					}

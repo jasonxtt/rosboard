@@ -82,6 +82,7 @@ type Disk struct {
 	Name      string `json:"name"`
 	FreeBytes int64  `json:"freeBytes"`
 	Writable  bool   `json:"writable"`
+	System    bool   `json:"system,omitempty"`
 }
 type Options struct {
 	Architecture string         `json:"architecture"`

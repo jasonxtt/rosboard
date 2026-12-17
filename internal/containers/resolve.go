@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -193,7 +192,7 @@ func Resolve(d Draft, s Snapshot) Resolution {
 		if best == nil {
 			r.Errors["rootDir"] = "没有可用磁盘，请指定存储目录"
 		} else {
-			e.RootDir = path.Join("/", best.Name, "rosboard", "containers", e.Name, "rootfs")
+			e.RootDir = storagePath(best.Name, "containers", e.Name, "rootfs")
 			r.Defaults = append(r.Defaults, "容器文件系统目录："+e.RootDir)
 		}
 	} else if existing == nil || e.RootDir != existing.Config.RootDir {

@@ -111,7 +111,7 @@ export type Options = {
   bridges: string[]
   interfaces: string[]
   usedIPs: string[]
-  disks: { name: string; freeBytes: number; writable: boolean }[]
+  disks: { name: string; freeBytes: number; writable: boolean; system?: boolean }[]
   memoryHigh: string
   memoryMax: string
 }

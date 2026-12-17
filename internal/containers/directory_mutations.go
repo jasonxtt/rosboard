@@ -70,16 +70,31 @@ func withinDirectory(p, root string) bool {
 	return p == root || strings.HasPrefix(p, root+"/")
 }
 func writableDirectory(p string, disks []Disk) bool {
-	if p == "/" {
-		return false
-	}
-	for _, disk := range disks {
+	return p != "/" && storageDisk(p, disks) != nil
+}
+
+// storageDisk returns the writable disk holding p. System storage covers
+// every path that is not inside another disk's mount point.
+func storageDisk(p string, disks []Disk) *Disk {
+	var system *Disk
+	for i := range disks {
+		disk := &disks[i]
+		if disk.System {
+			system = disk
+			continue
+		}
 		root, err := DirectoryPath(disk.Name)
-		if err == nil && root != "/" && disk.Writable && withinDirectory(p, root) {
-			return true
+		if err == nil && root != "/" && withinDirectory(p, root) {
+			if disk.Writable {
+				return disk
+			}
+			return nil
 		}
 	}
-	return false
+	if system != nil && system.Writable && p != "/" && strings.HasPrefix(p, "/") {
+		return system
+	}
+	return nil
 }
 func protectedDirectory(p string, rows []routeros.RouterOSObject, disks []Disk, refs []string) string {
 	if p == "/" || path.Dir(p) == "/" {
