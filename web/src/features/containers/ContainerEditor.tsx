@@ -421,7 +421,7 @@ export function ContainerEditor({
                 .filter((d) => d.writable)
                 .map(
                   (d) =>
-                    `${d.system ? '系统存储（/rosboard）' : d.name} · ${(d.freeBytes / 2 ** 30).toFixed(1)} GiB 空闲`,
+                    `${d.system ? '系统存储' : d.name} · ${(d.freeBytes / 2 ** 30).toFixed(1)} GiB 空闲`,
                 )
                 .join(' / ') || '无'}
             </small>

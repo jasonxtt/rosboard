@@ -73,14 +73,8 @@ func (s *Service) hostImagePlan(ctx context.Context, d config.DeviceConfig, step
 		if e != nil {
 			return nil, e
 		}
-		disk := strings.Split(strings.TrimPrefix(root, "/"), "/")[0]
-		mounted := false
-		for _, candidate := range snap.Options.Disks {
-			if candidate.Name == disk && candidate.Writable && candidate.FreeBytes > imagepull.Reserve {
-				mounted = true
-			}
-		}
-		if !mounted {
+		target := storageDisk(root, snap.Options.Disks)
+		if target == nil || target.FreeBytes <= imagepull.Reserve {
 			return nil, operationError(400, "staging_disk_unavailable", "镜像暂存需要运行目录所在的已挂载可写磁盘")
 		}
 		finalOwner := step.Fields["comment"]
@@ -93,7 +87,7 @@ func (s *Service) hostImagePlan(ctx context.Context, d config.DeviceConfig, step
 		if e != nil {
 			return nil, e
 		}
-		return &generatedImage{Snapshot: &snapshot, Artifact: imagepull.Artifact{Reference: reference, Platform: arch.OS + "/" + arch.Architecture}, Revision: snapshot.Revision, TransferIdentity: transferIdentity(d), Transfer: routeros.PreparedTransfer{Path: storagePath(disk, "images", "jobs", id, "image.tar")}, Root: step.Fields["root-dir"], Owner: step.Fields["comment"], FinalOwner: finalOwner}, nil
+		return &generatedImage{Snapshot: &snapshot, Artifact: imagepull.Artifact{Reference: reference, Platform: arch.OS + "/" + arch.Architecture}, Revision: snapshot.Revision, TransferIdentity: transferIdentity(d), Transfer: routeros.PreparedTransfer{Path: storagePath(target.Name, "images", "jobs", id, "image.tar")}, Root: step.Fields["root-dir"], Owner: step.Fields["comment"], FinalOwner: finalOwner}, nil
 	}
 	return nil, nil
 }
