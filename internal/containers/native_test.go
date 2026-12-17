@@ -537,3 +537,33 @@ func TestNativeStartFailsFastWhenContainerExits(t *testing.T) {
 		t.Fatalf("expected failed job with exit reason, got %+v", j)
 	}
 }
+
+func TestNativeRecoverPendingStartOfExitedContainerFails(t *testing.T) {
+	s, d, f := nativeFixture(t)
+	f.exitOn = "exited with status 255: execvp /bin/app: No such file or directory"
+	j, err := s.Submit(context.Background(), d, nil, ActionRequest{Action: "create", RequestID: "recover-exit", Draft: draftFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j.State == "queued" || j.State == "running" {
+		time.Sleep(50 * time.Millisecond)
+		if j, err = s.NativeJob(d, j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate a job left unknown while its start command was pending.
+	n, _ := s.nativeDevice(d)
+	n.mu.Lock()
+	r := n.state.Jobs[j.ID]
+	r.Pending = true
+	r.Job.State = "unknown"
+	r.Job.Error = ""
+	n.mu.Unlock()
+	if _, err = s.RecoverNative(d, nil, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	j = waitNative(t, s, d, j.ID)
+	if j.State != "failed" || !strings.Contains(j.Error, f.exitOn) {
+		t.Fatalf("expected recovery to fail with exit reason, got %+v", j)
+	}
+}
