@@ -4,6 +4,7 @@ import type { BadgeTone } from '../../../ui/Badge'
 import { FlowNodes } from '../../../ui/FlowNodes'
 import type { FlowNode } from '../../../ui/FlowNodes'
 import { Toggle } from '../../../ui/Toggle'
+import { ActionIcon } from '../../../ui/ActionIcon'
 import { Tooltip } from '../../../ui/Tooltip'
 
 export type FlowCardStatus = { tone: BadgeTone; label: string; tip?: string }
@@ -58,12 +59,12 @@ export function FlowCard({
           {onToggle ? <Toggle checked={enabled} disabled={busy} onChange={onToggle} label={enabled ? '停用规则' : '启用规则'} /> : null}
           {onEdit ? (
             <button type="button" className="icon-btn" aria-label="编辑" title="编辑" disabled={busy} onClick={onEdit}>
-              ✎
+              <ActionIcon name="edit" />
             </button>
           ) : null}
           {onDelete ? (
             <button type="button" className="icon-btn" aria-label="删除" title="删除" disabled={busy} onClick={onDelete}>
-              🗑
+              <ActionIcon name="delete" />
             </button>
           ) : null}
         </span>

@@ -3,6 +3,7 @@ import { errorMessage } from '../lib/api'
 import { usePolling } from '../shell/usePolling'
 import { useShell } from '../shell/useShell'
 import { Badge } from '../ui/Badge'
+import { ActionIcon } from '../ui/ActionIcon'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { DataTable } from '../ui/DataTable'
@@ -366,7 +367,7 @@ export default function PolicyRoutingPage() {
       render: (rule) => (
         <span className="pol-row-actions">
           <button type="button" className="icon-btn" aria-label="编辑" title="编辑" disabled={busyId === rule.id} onClick={() => setWizard(rule)}>
-            ✎
+            <ActionIcon name="edit" />
           </button>
           <button
             type="button"
@@ -379,7 +380,7 @@ export default function PolicyRoutingPage() {
               setRuleDeleting(rule)
             }}
           >
-            🗑
+            <ActionIcon name="delete" />
           </button>
         </span>
       ),

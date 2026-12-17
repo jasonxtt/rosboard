@@ -23,6 +23,7 @@ import {
   memoryBytes,
   newRequestId,
 } from './drafts'
+import { ActionIcon } from '../../ui/ActionIcon'
 import { ContainerEditor } from './ContainerEditor'
 import { ImageUpload } from './ImageUpload'
 import type { Action, ContainerLog, Draft, ImageArchive, Item, Job, Snapshot } from './types'
@@ -554,7 +555,7 @@ export function ContainerPage({
                           )
                         }
                       >
-                        <span aria-hidden="true">{item.status === 'running' ? '⏸' : '▶'}</span>
+                        <ActionIcon name={item.status === 'running' ? 'stop' : 'start'} />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -563,7 +564,7 @@ export function ContainerPage({
                         disabled={!c.logs}
                         onClick={() => setLogItem(item)}
                       >
-                        <span aria-hidden="true">📋</span>
+                        <ActionIcon name="logs" />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -574,7 +575,7 @@ export function ContainerPage({
                           setEditor({ draft: editDraft(item), item })
                         }
                       >
-                        <span aria-hidden="true">✎</span>
+                        <ActionIcon name="edit" />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -583,7 +584,7 @@ export function ContainerPage({
                         disabled={!c.writes || busy || item.status !== 'running'}
                         onClick={() => requestAction('restart', item)}
                       >
-                        <span aria-hidden="true">⟳</span>
+                        <ActionIcon name="restart" />
                       </ContainerButton>
                       {item.ownership === 'managed' ? (
                         <>
@@ -594,7 +595,7 @@ export function ContainerPage({
                             disabled={!c.writes || busy}
                             onClick={() => requestAction('update', item)}
                           >
-                            <span aria-hidden="true">⬆</span>
+                            <ActionIcon name="update" />
                           </ContainerButton>
                           <ContainerButton
                             className="ct-icon ct-danger"
@@ -603,7 +604,7 @@ export function ContainerPage({
                             disabled={!c.writes || busy}
                             onClick={() => requestAction('delete', item)}
                           >
-                            <span aria-hidden="true">🗑️</span>
+                            <ActionIcon name="delete" />
                           </ContainerButton>
                         </>
                       ) : (
@@ -614,7 +615,7 @@ export function ContainerPage({
                           disabled={!c.writes || busy}
                           onClick={() => requestAction('adopt', item)}
                         >
-                          <span aria-hidden="true">📥</span>
+                          <ActionIcon name="adopt" />
                         </ContainerButton>
                       )}
                     </div>

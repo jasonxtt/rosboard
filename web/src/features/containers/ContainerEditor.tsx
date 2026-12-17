@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { errorMessage } from '../../lib/api'
+import { ActionIcon } from '../../ui/ActionIcon'
 import { resolveDraft } from './api'
 import { memoryLimitMB, normalizedImage } from './drafts'
 import { DirectoryField } from './DirectoryField'
@@ -485,7 +486,7 @@ export function ContainerEditor({
                       )
                     }
                   >
-                    <span aria-hidden="true">🗑️</span>
+                    <ActionIcon name="delete" />
                   </ContainerButton>
                 </div>
                 {issue(`mounts.${i}`) && (
@@ -756,7 +757,7 @@ export function ContainerEditor({
                       )
                     }
                   >
-                    <span aria-hidden="true">🗑️</span>
+                    <ActionIcon name="delete" />
                   </ContainerButton>
                 </div>
                 {issue(`env.${i}`) && (
