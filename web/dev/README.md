@@ -7,13 +7,13 @@ ROSBOARD_CONTAINER_PREVIEW=1 go test ./internal/api -run '^TestContainerPreview$
 ROSBOARD_DEV_PROXY=http://127.0.0.1:8099 npm --prefix web run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173/container-preview.html?ui=aurora or `?ui=compact`.
+Open http://127.0.0.1:5173/container-preview.html.
 By default the server binds localhost and loads fake devices only, without
 configuration, SQLite or RouterOS credentials. Optional real container-read preview
 credentials are described below. Restarting resets all data. All mock writes live
 in a Go `_test.go` file; the preview HTML is outside Vite's production entry.
 
-Manual acceptance: review desktop 1440px and mobile 390px, both themes and UIs.
+Manual acceptance: review desktop 1440px and mobile 390px, in both light and dark themes.
 Create with blank optional values and explicitly filled image/VETH/bridge/IPv4/
 gateway. Check all seven sections remain visible. Verify direct container-IP
 access guidance and add special-character env values and read-only mounts. Exercise stop/start/restart, adoption and shared
@@ -59,7 +59,7 @@ the browser. Never use production credentials or commit a credential file.
 An opt-in read contract can be run with these values and
 `go test ./internal/containers -run '^TestContainerIndependentRouterOSRead$' -v`.
 
-Additional manual acceptance: in both UIs/themes at 1440px and 390px, choose
+Additional manual acceptance: in both themes at 1440px and 390px, choose
 local upload; reject a wrong extension and incompatible architecture; upload a
 matching Docker-save archive and observe its reference, size and destination.
 Browse/create/select a rootfs folder and independently select a mount source;
@@ -70,7 +70,7 @@ devices during an upload/directory read must cancel outgoing work.
 The table has IP/VETH and Bridge columns with no port-mapping column. The flat
 editor has seven sections and describes container-IP:application-port access.
 No router-IP forwarding or NAT rules are generated or claimed by the simulator.
-For manual review, check this on both UIs at desktop/mobile widths and in light
+For manual review, check this at desktop/mobile widths and in light
 and dark themes. Network reachability still uses existing routes/firewall.
 
 Interaction acceptance: advanced network starts collapsed; expand with the arrow
@@ -78,8 +78,8 @@ to edit IPv6/MAC, collapse and reopen without losing values. Invalid advanced
 fields expand on submission. Click or keyboard-open the runtime path picker,
 type a path while it is open, close it and confirm the value remains; selecting
 a folder updates only root-dir. Delete an env row with its right-hand trash icon
-and confirm other names and multiline values remain. Check both UIs/themes at
-1440px and 390px. Full-panel entry is **主机设置 → 容器管理** in each UI.
+and confirm other names and multiline values remain. Check both themes at
+1440px and 390px. Full-panel entry is **主机设置 → 容器管理**.
 
 Startup acceptance: start/log/restart controls appear before a separate advanced
 arrow; CMD, ENTRYPOINT, user and workdir are hidden by default. Existing overrides
@@ -114,11 +114,11 @@ Health inheritance hides all custom command/timing fields; switching to custom
 shows them and switching back preserves entered values. Resource limits default
 off and hide details; enabled shows memory/CPU fields. Turning off uses inherited
 values; reopening retains input. Existing explicit limits initialize enabled.
-Verify both behaviors at desktop 1440px/mobile 390px and both UI/themes.
+Verify both behaviors at desktop 1440px/mobile 390px and in both themes.
 
-Theme alignment acceptance: open the full Aurora and Compact container routes,
+Theme alignment acceptance: open the full Aurora container route,
 compare statistics/list/editor cards with adjacent native pages, then switch
 light/dark at desktop 1440px and mobile 390px. Inputs, directory picker, status
-badges and confirmation dialogs should follow the selected shell palette;
-Aurora cards retain translucent surfaces and Compact cards retain solid surfaces.
-The standalone preview loads only the chosen shell stylesheet for the same colours.
+badges and confirmation dialogs should follow the Aurora palette, with cards
+retaining translucent surfaces. The standalone preview loads the Aurora
+stylesheets for the same colours.

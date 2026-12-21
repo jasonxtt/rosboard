@@ -59,13 +59,18 @@ docker run -d --name rosboard \
 
 ## 升级与更新
 
-镜像内已禁用在线自更新（`ROSBOARD_UPDATE_DISABLED=1`）——容器里原地替换二进制既不持久也无意义。升级方式：
+镜像内已禁用在线自更新（`ROSBOARD_UPDATE_DISABLED=1`）——容器里原地替换二进制既不持久也无意义，因此**不具备 systemd 守护在线更新自带的自动更新前备份与自动回滚机制**。升级前请先停止容器并备份配置与数据卷（`/var/lib/rosboard` 下的 `config.yaml` 和 `data/`）：
 
 ```bash
+# 示例（bind mount 到 /opt/rosboard-docker）
+docker compose stop
+cp -a /opt/rosboard-docker /opt/rosboard-docker.bak-$(date +%Y%m%d-%H%M%S)
 docker compose pull && docker compose up -d
 ```
 
-配置和数据都在卷里，容器重建后直接恢复。
+配置和业务数据都在卷里，容器重建后直接恢复。
+
+> **不可逆清理与回退说明**：移除 MosDNS 应用识别与协议分析功能后的版本在首次打开主库和各设备 SQLite 数据库时，会自动删除已退役的四张旧表（`dns_observations`、`dns_features`、`mosdns_state`、`protocol_samples`），并在后续保存配置时移除旧的 `protocol_analysis` / `feature_library` / `mosdns` 字段（监控、终端、策略路由、访问控制与容器数据正常保留）。该清理**不可逆**——仅将镜像切回旧版本不会恢复旧识别记录或协议历史；如需完整回退到旧版本，必须在切回旧镜像前同时恢复升级前备份的配置与数据卷。
 
 ## 进程重启语义
 

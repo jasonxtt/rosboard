@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ContainerPresentationProvider, type ContainerPresentation } from '../src/features/containers/ContainerUI'
+import '../src/styles/tokens.css'
+import '../src/styles/base.css'
+import '../src/pages/ContainersPage.css'
+import { ContainerPresentationProvider } from '../src/features/containers/ContainerUI'
 import { ContainerPage } from '../src/features/containers/ContainerPage'
+import { auroraContainerPresentation } from '../src/pages/ContainerPresentation'
 import {
   apiGet,
   apiPost,
@@ -10,24 +14,7 @@ import {
   safeString,
 } from '../src/lib/api'
 import './preview.css'
-const ui =
-  new URLSearchParams(location.search).get('ui') === 'compact'
-    ? 'compact'
-    : 'aurora'
-async function start() {
-  let presentation: ContainerPresentation
-  if (ui === 'compact') {
-    await import('../src/compact/index.css')
-    await import('../src/compact/features/containers/containers.css')
-    presentation = (await import('../src/compact/features/containers/presentation')).compactContainerPresentation
-  } else {
-    await import('../src/styles/tokens.css')
-    await import('../src/styles/base.css')
-    await import('../src/pages/ContainersPage.css')
-    presentation = (await import('../src/pages/ContainerPresentation')).auroraContainerPresentation
-  }
-  createRoot(document.getElementById('root')!).render(<ContainerPresentationProvider value={presentation}><Preview /></ContainerPresentationProvider>)
-}
+
 export function Preview() {
   const [device, setDevice] = useState('demo-router'),
     [theme, setTheme] = useState('dark'),
@@ -75,11 +62,6 @@ export function Preview() {
   return (
     <main className="container-preview">
       <nav>
-        <a
-          href={`/container-preview.html?ui=${ui === 'compact' ? 'aurora' : 'compact'}`}
-        >
-          切换至 {ui === 'compact' ? 'Aurora' : 'Compact'}
-        </a>
         <label>
           预览设备{' '}
           <select value={device} onChange={(e) => setDevice(e.target.value)}>
@@ -117,4 +99,9 @@ export function Preview() {
     </main>
   )
 }
-void start()
+
+createRoot(document.getElementById('root')!).render(
+  <ContainerPresentationProvider value={auroraContainerPresentation}>
+    <Preview />
+  </ContainerPresentationProvider>,
+)
