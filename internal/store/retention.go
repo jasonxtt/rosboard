@@ -25,7 +25,6 @@ func (s *Store) initRetentionIndexes() error {
 		// Terminal merges move connections by terminal_id every terminal refresh;
 		// without this index each merge scans the whole connection_state table.
 		`CREATE INDEX IF NOT EXISTS idx_connection_state_device_terminal ON connection_state(device_id, terminal_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_dns_features_last_seen ON dns_features(last_seen_ns)`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("init retention index: %w", err)
@@ -42,17 +41,7 @@ func (s *Store) PruneMonitoringState(ctx context.Context, interfaceBefore, conne
 		{"connection_state", "last_seen", connectionBefore},
 		{"terminal_history", "ts", terminalHistoryBefore},
 		{"load_samples", "ts", historyBefore},
-		{"protocol_samples", "ts", historyBefore},
 	})
-}
-
-// PruneDNSState expires MosDNS data independently of the MosDNS synchronizer,
-// so a device whose sync was disabled does not keep stale rows forever.
-func (s *Store) PruneDNSState(ctx context.Context, observationsBefore, featuresBefore time.Time) error {
-	return s.pruneRetentionWith(ctx, []retentionTable{
-		{"dns_observations", "query_time_ns", observationsBefore},
-		{"dns_features", "last_seen_ns", featuresBefore},
-	}, s.pruneDNSRetentionBatch)
 }
 
 func (s *Store) PruneInterfaceSamples(ctx context.Context, before time.Time) error {
@@ -64,21 +53,16 @@ func (s *Store) PruneRuntimeState(ctx context.Context, connectionBefore, history
 		{"connection_state", "last_seen", connectionBefore},
 		{"terminal_history", "ts", historyBefore},
 		{"load_samples", "ts", historyBefore},
-		{"protocol_samples", "ts", historyBefore},
 	})
 }
 
 func (s *Store) pruneRetention(ctx context.Context, tables []retentionTable) error {
-	return s.pruneRetentionWith(ctx, tables, s.pruneRetentionBatch)
-}
-
-func (s *Store) pruneRetentionWith(ctx context.Context, tables []retentionTable, pruneBatch func(context.Context, retentionTable) (int64, error)) error {
 	// Visit each table once per round so a large backlog cannot prevent other
 	// tables from making progress before the pass deadline.
 	for len(tables) > 0 {
 		var pending []retentionTable
 		for _, table := range tables {
-			count, err := pruneBatch(ctx, table)
+			count, err := s.pruneRetentionBatch(ctx, table)
 			if err != nil {
 				return err
 			}
@@ -110,24 +94,6 @@ func (s *Store) pruneRetentionBatch(ctx context.Context, table retentionTable) (
 	batchCtx, cancel := context.WithTimeout(ctx, retentionStatementTimeout)
 	defer cancel()
 	result, err := s.db.ExecContext(batchCtx, query, s.deviceID, table.before.Unix(), retentionBatchSize)
-	if err != nil {
-		return 0, fmt.Errorf("prune %s batch: %w", table.name, err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("count pruned %s rows: %w", table.name, err)
-	}
-	return count, nil
-}
-
-func (s *Store) pruneDNSRetentionBatch(ctx context.Context, table retentionTable) (int64, error) {
-	// DNS tables have no device_id column and store Unix nanoseconds.
-	query := fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (
-  SELECT rowid FROM %s WHERE %s < ? ORDER BY %s LIMIT ?
- )`, table.name, table.name, table.timestamp, table.timestamp)
-	batchCtx, cancel := context.WithTimeout(ctx, retentionStatementTimeout)
-	defer cancel()
-	result, err := s.db.ExecContext(batchCtx, query, table.before.UnixNano(), retentionBatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("prune %s batch: %w", table.name, err)
 	}

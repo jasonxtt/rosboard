@@ -123,16 +123,6 @@ func main() {
 		SyncCollection: func(nextCfg config.Config) error {
 			return manager.ReloadCollection(nextCfg)
 		},
-		SyncRecognition: func(nextCfg config.Config, deviceIDs []string) error {
-			for _, id := range deviceIDs {
-				if device, ok := nextCfg.Device(id); ok {
-					if err := manager.ReconcileDevice(nextCfg, device); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		},
 	})
 	apiServer.SetDiagnosticLogSource(logBuffer)
 

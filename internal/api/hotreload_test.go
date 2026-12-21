@@ -73,16 +73,6 @@ func TestSettingsAndDeviceMutationsHotReloadWithoutRestart(t *testing.T) {
 		SyncCollection: func(nextCfg config.Config) error {
 			return manager.ReloadCollection(nextCfg)
 		},
-		SyncRecognition: func(nextCfg config.Config, deviceIDs []string) error {
-			for _, id := range deviceIDs {
-				if dev, ok := nextCfg.Device(id); ok {
-					if err := manager.ReconcileDevice(nextCfg, dev); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		},
 	})
 
 	assertNoRestart := func(t *testing.T, rec *httptest.ResponseRecorder, wantCode int) {
@@ -110,16 +100,7 @@ func TestSettingsAndDeviceMutationsHotReloadWithoutRestart(t *testing.T) {
 	server.ServeHTTP(rec, req)
 	assertNoRestart(t, rec, http.StatusOK)
 
-	// 2. Update recognition settings -> hot-reloaded without restart
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/settings/recognition", bytes.NewReader([]byte(`{"devices":[{"id":"dev-1","protocolAnalysis":true,"mosdns":{"enabled":false,"baseUrl":"","syncIntervalMinutes":5,"matchWindowMinutes":30}}]}`)))
-	server.ServeHTTP(rec, req)
-	assertNoRestart(t, rec, http.StatusOK)
-	if !manager.RecognitionStatus("dev-1").ProtocolAnalysis {
-		t.Fatal("expected RecognitionStatus.ProtocolAnalysis=true immediately after hot-reload")
-	}
-
-	// 3. Rename management-only device -> hot-reloaded without restart
+	// 2. Rename management-only device -> hot-reloaded without restart
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/devices/dev-1", bytes.NewReader([]byte(`{"name":"边缘路由2","enabled":true,"monitoringEnabled":false,"scheme":"http","host":"127.0.0.1","port":1,"username":"admin","password":"","trafficScope":{"mode":"auto"},"terminalScope":{"mode":"auto"}}`)))
 	server.ServeHTTP(rec, req)

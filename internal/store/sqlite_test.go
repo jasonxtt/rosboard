@@ -30,6 +30,9 @@ func TestOpenMigratesLegacyRowsToDefaultDevice(t *testing.T) {
 		`CREATE TABLE terminal_history (terminal_id TEXT NOT NULL, ts INTEGER NOT NULL, online_seconds INTEGER NOT NULL, upload_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, PRIMARY KEY (terminal_id, ts))`,
 		`CREATE TABLE load_samples (ts INTEGER PRIMARY KEY, cpu_percent REAL NOT NULL, memory_percent REAL NOT NULL, online_terminals INTEGER NOT NULL, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, storage_percent REAL NOT NULL DEFAULT 0)`,
 		`CREATE TABLE protocol_samples (ts INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, connections INTEGER NOT NULL, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, PRIMARY KEY (ts, name, kind))`,
+		`CREATE TABLE dns_observations (dedupe_key TEXT PRIMARY KEY, trace_id TEXT NOT NULL)`,
+		`CREATE TABLE dns_features (client_ip TEXT NOT NULL, domain TEXT NOT NULL, answer_ip TEXT NOT NULL, PRIMARY KEY (client_ip, domain, answer_ip))`,
+		`CREATE TABLE mosdns_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`INSERT INTO terminals (id, mac, display_name, remark, tracking_since, last_seen, custom_name) VALUES ('mac:legacy', 'AA:BB:CC:DD:EE:FF', 'legacy', 'kept', 100, 200, 'Legacy device')`,
 		`INSERT INTO terminal_totals VALUES ('mac:legacy', 123, 456, 100, 200)`,
 		`INSERT INTO load_samples (ts, cpu_percent, memory_percent, online_terminals, upload_bps, download_bps, storage_percent) VALUES (120, 10, 20, 3, 40, 50, 60)`,
@@ -68,6 +71,13 @@ func TestOpenMigratesLegacyRowsToDefaultDevice(t *testing.T) {
 	}
 	if len(samples) != 1 || samples[0].ConnectionCount != -1 {
 		t.Fatalf("legacy load sample was not migrated with an unknown connection count: %#v", samples)
+	}
+	for _, table := range []string{"dns_observations", "dns_features", "mosdns_state", "protocol_samples"} {
+		var name string
+		err := storage.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("legacy table %s should be dropped on open, got name=%q err=%v", table, name, err)
+		}
 	}
 }
 

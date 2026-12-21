@@ -132,20 +132,6 @@ export type Terminal = {
 
 export type AlertEvent = { id: string; level: 'warning' | 'error' | string; source: string; message: string; timestamp: string }
 
-export type ProtocolStat = {
-  name: string
-  applicationId?: string
-  service?: string
-  kind: string
-  connections: number
-  uploadBps: number
-  downloadBps: number
-  uploadBytes: number
-  downloadBytes: number
-  estimated: boolean
-  source?: string
-}
-
 export type PolicyStat = { kind: string; name: string; target: string; mark: string; rate: string; bytes: number; packets: number; disabled: boolean }
 
 export type RouteStat = {
@@ -191,7 +177,6 @@ export type DashboardResponse = {
   overview: Overview
   interfaces: InterfaceStatus[]
   terminals: Terminal[]
-  protocols: ProtocolStat[]
   policies: PolicyStat[]
   routes: RouteStat[]
   dhcp: DHCPStat
@@ -415,23 +400,6 @@ export function parseAlertEvent(value: unknown): AlertEvent {
   }
 }
 
-export function parseProtocolStat(value: unknown): ProtocolStat {
-  const o = safeObject(value)
-  return {
-    name: safeString(o.name),
-    applicationId: safeString(o.applicationId) || undefined,
-    service: safeString(o.service) || undefined,
-    kind: safeString(o.kind),
-    connections: safeNumber(o.connections),
-    uploadBps: safeNumber(o.uploadBps),
-    downloadBps: safeNumber(o.downloadBps),
-    uploadBytes: safeNumber(o.uploadBytes),
-    downloadBytes: safeNumber(o.downloadBytes),
-    estimated: safeBoolean(o.estimated),
-    source: safeString(o.source) || undefined,
-  }
-}
-
 export function parsePolicyStat(value: unknown): PolicyStat {
   const o = safeObject(value)
   return {
@@ -522,7 +490,6 @@ export function parseDashboard(value: unknown): DashboardResponse {
     overview: parseOverview(o.overview),
     interfaces: safeArray<unknown>(o.interfaces).map(parseInterfaceStatus),
     terminals: safeArray<unknown>(o.terminals).map(parseTerminal),
-    protocols: safeArray<unknown>(o.protocols).map(parseProtocolStat),
     policies: safeArray<unknown>(o.policies).map(parsePolicyStat),
     routes: safeArray<unknown>(o.routes).map(parseRouteStat),
     dhcp: parseDHCPStat(o.dhcp),

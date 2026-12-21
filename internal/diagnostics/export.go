@@ -64,7 +64,6 @@ func BuildDiagnosticExport(report DeepReport, recentLogs string) ([]byte, string
 		{path: "monitor/status.json", data: mustSanitizedJSON(componentDocument(report.Report, "routeros.connection", "monitor.freshness"), report.DeviceID)},
 		{path: "policy/status.json", data: mustSanitizedJSON(componentDocument(report.Report, "policy.state"), report.DeviceID)},
 		{path: "access/status.json", data: mustSanitizedJSON(componentDocument(report.Report, "access.state"), report.DeviceID)},
-		{path: "recognition/mosdns.json", data: mustSanitizedJSON(componentDocument(report.Report, "recognition.mosdns"), report.DeviceID)},
 		{path: "update/status.json", data: mustSanitizedJSON(componentDocument(report.Report, "update.state"), report.DeviceID)},
 		{path: "logs/recent.log", data: []byte(boundRecentLog(recentLogs, report.DeviceID))},
 	}

@@ -12,7 +12,7 @@ const STATUS_LABELS: Record<DiagnosticStatus, string> = {
 
 const OVERALL_LABELS = { healthy: '系统正常', warning: '系统有注意项', error: '系统有错误' } as const
 
-const GROUP_ORDER = ['system', 'routeros', 'topology', 'monitor', 'policy', 'access', 'recognition', 'update']
+const GROUP_ORDER = ['system', 'routeros', 'topology', 'monitor', 'policy', 'access', 'update']
 const GROUP_LABELS: Record<string, string> = {
   system: '系统核心',
   routeros: 'RouterOS 连接',
@@ -20,7 +20,6 @@ const GROUP_LABELS: Record<string, string> = {
   monitor: '采集健康',
   policy: '策略路由',
   access: '访问控制',
-  recognition: '识别同步',
   update: '更新恢复',
 }
 

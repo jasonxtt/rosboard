@@ -6,7 +6,6 @@ import { JSDOM } from 'jsdom'
 import { applicationPresetCatalogErrorMessage, fetchApplicationPresets, type TargetList } from '../src/features/policy/canonical.ts'
 import { useApplicationPresets } from '../src/features/policy/applicationPresets.ts'
 import { TargetSelector as AuroraTargetSelector } from '../src/features/policy/ui/TargetSelector.tsx'
-import { TargetSelector as CompactTargetSelector } from '../src/compact/features/policy/Selectors.tsx'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -99,65 +98,61 @@ test('catalog endpoint failures preserve auth, server, and malformed-response ca
   }
 })
 
-test('Aurora and Compact selectors keep ordinary targets usable and retry the optional catalog', async () => {
+test('Aurora selector keeps ordinary targets usable and retries the optional catalog', async () => {
   const previousFetch = globalThis.fetch
   try {
-    for (const Component of [AuroraTargetSelector, CompactTargetSelector]) {
-      let attempts = 0
-      const mounted = await mountSelector(Component, async (input) => {
-        attempts++
-        if (String(input) === '/api/application-presets' && attempts === 1) return new Response(JSON.stringify({ code: 'catalog_failed', error: 'temporary failure' }), { status: 503 })
-        return catalogResponse()
-      })
-      try {
-        assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
-        const openButton = findButton(mounted.rootElement, /选择应用/)
-        await act(async () => { openButton.click() })
-        await settle()
-        assert.match(mounted.rootElement.textContent ?? '', /应用预设目录服务暂时不可用/)
-        assert.match(mounted.rootElement.textContent ?? '', /重试/)
+    let attempts = 0
+    const mounted = await mountSelector(AuroraTargetSelector, async (input) => {
+      attempts++
+      if (String(input) === '/api/application-presets' && attempts === 1) return new Response(JSON.stringify({ code: 'catalog_failed', error: 'temporary failure' }), { status: 503 })
+      return catalogResponse()
+    })
+    try {
+      assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
+      const openButton = findButton(mounted.rootElement, /选择应用/)
+      await act(async () => { openButton.click() })
+      await settle()
+      assert.match(mounted.rootElement.textContent ?? '', /应用预设目录服务暂时不可用/)
+      assert.match(mounted.rootElement.textContent ?? '', /重试/)
 
-        const retryButton = findButton(mounted.rootElement, /重试/)
-        await act(async () => { retryButton.click() })
-        await settle()
-        assert.match(mounted.rootElement.textContent ?? '', /YouTube/)
-        assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
-      } finally {
-        await act(async () => { mounted.root.unmount() })
-        mounted.restore()
-      }
+      const retryButton = findButton(mounted.rootElement, /重试/)
+      await act(async () => { retryButton.click() })
+      await settle()
+      assert.match(mounted.rootElement.textContent ?? '', /YouTube/)
+      assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
+    } finally {
+      await act(async () => { mounted.root.unmount() })
+      mounted.restore()
     }
   } finally {
     globalThis.fetch = previousFetch
   }
 })
 
-test('Aurora and Compact defer preview until selection and preserve the catalog after preview failure', async () => {
+test('Aurora defers preview until selection and preserves the catalog after preview failure', async () => {
   const previousFetch = globalThis.fetch
   try {
-    for (const Component of [AuroraTargetSelector, CompactTargetSelector]) {
-      const requests: string[] = []
-      const mounted = await mountSelector(Component, async (input) => {
-        const url = String(input)
-        requests.push(url)
-        if (url === '/api/application-presets') return catalogResponse()
-        return new Response(JSON.stringify({ code: 'fetch_failed', error: '源规则暂时不可用' }), { status: 502 })
-      })
-      try {
-        assert.deepEqual(requests, ['/api/application-presets'])
-        await act(async () => { findButton(mounted.rootElement, /选择应用/).click() })
-        await settle()
-        assert.deepEqual(requests, ['/api/application-presets'])
-        await act(async () => { findButton(mounted.rootElement, /YouTube/).click() })
-        await settle()
-        assert.equal(requests[1], '/api/application-presets/youtube/preview?device=edge')
-        assert.match(mounted.rootElement.textContent ?? '', /YouTube/)
-        assert.match(mounted.rootElement.textContent ?? '', /源规则暂时不可用/)
-        assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
-      } finally {
-        await act(async () => { mounted.root.unmount() })
-        mounted.restore()
-      }
+    const requests: string[] = []
+    const mounted = await mountSelector(AuroraTargetSelector, async (input) => {
+      const url = String(input)
+      requests.push(url)
+      if (url === '/api/application-presets') return catalogResponse()
+      return new Response(JSON.stringify({ code: 'fetch_failed', error: '源规则暂时不可用' }), { status: 502 })
+    })
+    try {
+      assert.deepEqual(requests, ['/api/application-presets'])
+      await act(async () => { findButton(mounted.rootElement, /选择应用/).click() })
+      await settle()
+      assert.deepEqual(requests, ['/api/application-presets'])
+      await act(async () => { findButton(mounted.rootElement, /YouTube/).click() })
+      await settle()
+      assert.equal(requests[1], '/api/application-presets/youtube/preview?device=edge')
+      assert.match(mounted.rootElement.textContent ?? '', /YouTube/)
+      assert.match(mounted.rootElement.textContent ?? '', /源规则暂时不可用/)
+      assert.match(mounted.rootElement.textContent ?? '', /办公域名/)
+    } finally {
+      await act(async () => { mounted.root.unmount() })
+      mounted.restore()
     }
   } finally {
     globalThis.fetch = previousFetch

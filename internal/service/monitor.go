@@ -21,13 +21,11 @@ import (
 )
 
 type Monitor struct {
-	cfg                 config.Config
-	client              *routeros.Client
-	store               *store.Store
-	logger              *log.Logger
-	phase               time.Duration
-	applicationResolver *ApplicationResolver
-	protocolAnalysis    bool
+	cfg    config.Config
+	client *routeros.Client
+	store  *store.Store
+	logger *log.Logger
+	phase  time.Duration
 
 	retentionOnce     sync.Once
 	refreshMu         sync.Mutex
@@ -70,15 +68,10 @@ func NewMonitor(cfg config.Config, client *routeros.Client, store *store.Store, 
 		store:            store,
 		logger:           logger,
 		phase:            phase,
-		protocolAnalysis: cfg.ProtocolAnalysis.Enabled,
 		realtimeWake:     make(chan struct{}, 1),
 		backgroundWake:   make(chan struct{}, 1),
 		terminalRateWake: make(chan struct{}, 1),
 	}
-}
-
-func (m *Monitor) SetApplicationResolver(resolver *ApplicationResolver) {
-	m.applicationResolver = resolver
 }
 
 // SeedSnapshot initializes the monitor's in-memory snapshot from a previous
@@ -493,20 +486,12 @@ func (m *Monitor) refreshTerminals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	protocols := make([]model.ProtocolStat, 0)
-	if m.protocolAnalysis {
-		protocols = aggregateProtocols(details)
-	}
-	if err := m.saveProtocolSamples(storeCtx, now, protocols); err != nil {
-		return err
-	}
 
 	setTerminalRatesUpdatedAt(details, ratesUpdatedAt)
 	m.mu.Lock()
 	mergeLatestTerminalMetadata(terminals, details, m.terminalDetails)
 	m.snapshot.Terminals = terminals
 	m.snapshot.TerminalScopeSummaries = terminalScopeSummaries(terminals, scope)
-	m.snapshot.Protocols = protocols
 	m.snapshot.Overview.ConnectedDeviceCount = connectedLANDeviceCount(terminals, scope)
 	m.snapshot.Overview.ConnectionCount = len(connectionsV4) + len(connectionsV6)
 	m.snapshot.Overview.TerminalStateCounts = terminalStateCounts(terminals, scope)
@@ -550,7 +535,7 @@ func (m *Monitor) refreshTerminalRates(ctx context.Context) error {
 	}
 
 	ratesUpdatedAt := time.Now().UTC()
-	refreshTerminalRateProjection(pollCtx, details, scopeNetworks(scope), routerAddresses, m.currentRouteMatcher(), connectionsV4, connectionsV6, ratesUpdatedAt, m.applicationResolver, m.protocolAnalysis)
+	refreshTerminalRateProjection(details, scopeNetworks(scope), routerAddresses, m.currentRouteMatcher(), connectionsV4, connectionsV6, ratesUpdatedAt)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -565,11 +550,6 @@ func (m *Monitor) refreshTerminalRates(ctx context.Context) error {
 		}
 	}
 	m.snapshot.TerminalScopeSummaries = terminalScopeSummaries(m.snapshot.Terminals, m.terminalScope)
-	if m.protocolAnalysis {
-		m.snapshot.Protocols = aggregateProtocols(details)
-	} else {
-		m.snapshot.Protocols = []model.ProtocolStat{}
-	}
 	m.snapshot.Overview.ConnectionCount = len(connectionsV4) + len(connectionsV6)
 	m.snapshot.Overview.ConnectionProtocolCounts = connectionProtocolCounts(connectionsV4, connectionsV6)
 	m.terminalRatesAt = ratesUpdatedAt
@@ -589,11 +569,9 @@ func cloneTerminalDetails(details map[string]model.TerminalDetail) map[string]mo
 	for id, detail := range details {
 		detail.Terminal = cloneTerminal(detail.Terminal)
 		detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
-		detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
 		detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
 		detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
 		detail.FamilySummaries = cloneTerminalSummaries(detail.FamilySummaries)
-		detail.FamilyFlows = cloneFamilyFlows(detail.FamilyFlows)
 		result[id] = detail
 	}
 	return result
@@ -614,15 +592,7 @@ func cloneTerminalSummaries(summaries map[string]model.Terminal) map[string]mode
 	return result
 }
 
-func cloneFamilyFlows(flows map[string][]model.TerminalFlowCategory) map[string][]model.TerminalFlowCategory {
-	result := make(map[string][]model.TerminalFlowCategory, len(flows))
-	for family, items := range flows {
-		result[family] = append([]model.TerminalFlowCategory(nil), items...)
-	}
-	return result
-}
-
-func refreshTerminalRateProjection(ctx context.Context, details map[string]model.TerminalDetail, localCIDRs []*net.IPNet, routerAddresses map[string]routerAssignedAddress, routeLookup routeMatcher, connectionsV4, connectionsV6 []routeros.FirewallConnection, ratesUpdatedAt time.Time, resolver *ApplicationResolver, protocolAnalysis bool) {
+func refreshTerminalRateProjection(details map[string]model.TerminalDetail, localCIDRs []*net.IPNet, routerAddresses map[string]routerAssignedAddress, routeLookup routeMatcher, connectionsV4, connectionsV6 []routeros.FirewallConnection, ratesUpdatedAt time.Time) {
 	terminalByAddress := map[string]string{}
 	for id, detail := range details {
 		for _, address := range detail.Terminal.IPv4 {
@@ -646,7 +616,7 @@ func refreshTerminalRateProjection(ctx context.Context, details map[string]model
 			if _, ok := details[terminalID]; !ok {
 				continue
 			}
-			connectionsByTerminal[terminalID] = append(connectionsByTerminal[terminalID], terminalConnectionRow(ctx, resolver, ratesUpdatedAt, family, connection, view, routeLookup, details[terminalID].Terminal.PrimaryInterface, protocolAnalysis))
+			connectionsByTerminal[terminalID] = append(connectionsByTerminal[terminalID], terminalConnectionRow(family, connection, view, routeLookup, details[terminalID].Terminal.PrimaryInterface))
 		}
 	}
 	applyConnections("ipv4", connectionsV4)
@@ -668,28 +638,18 @@ func refreshTerminalRateProjection(ctx context.Context, details map[string]model
 		}
 		detail.Terminal = terminal
 		detail.Connections = connections
-		detail.FlowCategories = []model.TerminalFlowCategory{}
 		detail.FamilySummaries = map[string]model.Terminal{
 			"ipv4": terminalFamilySummary(terminal, connections, "ipv4"),
 			"ipv6": terminalFamilySummary(terminal, connections, "ipv6"),
-		}
-		detail.FamilyFlows = map[string][]model.TerminalFlowCategory{
-			"ipv4": []model.TerminalFlowCategory{},
-			"ipv6": []model.TerminalFlowCategory{},
-		}
-		if protocolAnalysis {
-			detail.FlowCategories = terminalFlowCategories(connections, "")
-			detail.FamilyFlows["ipv4"] = terminalFlowCategories(connections, "ipv4")
-			detail.FamilyFlows["ipv6"] = terminalFlowCategories(connections, "ipv6")
 		}
 		detail.RatesUpdatedAt = ratesUpdatedAt
 		details[id] = detail
 	}
 }
 
-func terminalConnectionRow(ctx context.Context, resolver *ApplicationResolver, at time.Time, family string, connection routeros.FirewallConnection, view connectionView, routeLookup routeMatcher, primaryInterface string, protocolAnalysis bool) model.TerminalConnection {
+func terminalConnectionRow(family string, connection routeros.FirewallConnection, view connectionView, routeLookup routeMatcher, primaryInterface string) model.TerminalConnection {
 	attribution := routeLookup.match(family, view.LocalAddress, remoteAddress(connection, view.LocalAddress), primaryInterface, connection.RoutingMark)
-	row := model.TerminalConnection{
+	return model.TerminalConnection{
 		Key: firewallConnectionKey(family, connection), Family: family,
 		Protocol: strings.ToLower(connection.Protocol), Line: "未知",
 		SourceAddress: connection.SrcAddress, SourcePort: connection.SrcPort,
@@ -703,19 +663,6 @@ func terminalConnectionRow(ctx context.Context, resolver *ApplicationResolver, a
 		RouteGateways: attribution.Gateways, RouteInterfaces: attribution.RouteInterfaces, EgressInterfaces: attribution.EgressInterfaces,
 		RouteMatchBasis: attribution.Basis, RouteAttribution: attribution.State,
 	}
-	if protocolAnalysis {
-		row.Service = classifyService(connection.Protocol, connection.DstPort, connection.ReplyDstPort, connection.SrcPort)
-		row.Estimated = true
-		if applicationID, application, domain, source, ok := resolver.Resolve(ctx, view.LocalAddress, remoteAddress(connection, view.LocalAddress), at); domain != "" {
-			row.MatchedDomain = domain
-			if ok {
-				row.ApplicationID = applicationID
-				row.Application = application
-				row.ApplicationSource = source
-			}
-		}
-	}
-	return row
 }
 
 func setTerminalRatesUpdatedAt(details map[string]model.TerminalDetail, ratesUpdatedAt time.Time) {
@@ -748,7 +695,6 @@ func (m *Monitor) Snapshot() model.DashboardSnapshot {
 	snapshot.Interfaces = append([]model.InterfaceStatus{}, snapshot.Interfaces...)
 	snapshot.Terminals = append([]model.Terminal{}, snapshot.Terminals...)
 	snapshot.Capabilities = append([]model.CapabilityNote{}, snapshot.Capabilities...)
-	snapshot.Protocols = append([]model.ProtocolStat{}, snapshot.Protocols...)
 	snapshot.Policies = append([]model.PolicyStat{}, snapshot.Policies...)
 	snapshot.Routes = append([]model.RouteStat{}, snapshot.Routes...)
 	snapshot.DHCP.Servers = append([]model.DHCPServerStat{}, snapshot.DHCP.Servers...)
@@ -797,11 +743,9 @@ func (m *Monitor) Snapshot() model.DashboardSnapshot {
 func cloneTerminalDetail(detail model.TerminalDetail) model.TerminalDetail {
 	detail.Terminal = cloneTerminal(detail.Terminal)
 	detail.Connections = append([]model.TerminalConnection(nil), detail.Connections...)
-	detail.FlowCategories = append([]model.TerminalFlowCategory(nil), detail.FlowCategories...)
 	detail.History = append([]model.TerminalHistoryEntry(nil), detail.History...)
 	detail.Capabilities = append([]model.TerminalCapability(nil), detail.Capabilities...)
 	detail.FamilySummaries = cloneTerminalSummaries(detail.FamilySummaries)
-	detail.FamilyFlows = cloneFamilyFlows(detail.FamilyFlows)
 	return detail
 }
 
@@ -1001,20 +945,6 @@ func latestRateSamples(samples []model.RateSample, limit int) []model.RateSample
 		return samples
 	}
 	return samples[len(samples)-limit:]
-}
-
-func (m *Monitor) ProtocolHistory(ctx context.Context, since time.Time) ([]model.ProtocolHistorySample, error) {
-	if m == nil || !m.protocolAnalysis {
-		return []model.ProtocolHistorySample{}, nil
-	}
-	return m.store.ProtocolSamples(ctx, since)
-}
-
-func (m *Monitor) saveProtocolSamples(ctx context.Context, at time.Time, stats []model.ProtocolStat) error {
-	if m == nil || !m.protocolAnalysis {
-		return nil
-	}
-	return m.store.SaveProtocolSamples(ctx, at, stats)
 }
 
 func (m *Monitor) InterfaceDetail(ctx context.Context, name string, since time.Time) (model.InterfaceDetail, bool, error) {
@@ -1264,13 +1194,6 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		return err
 	}
 
-	protocols := make([]model.ProtocolStat, 0)
-	if m.protocolAnalysis {
-		protocols = aggregateProtocols(details)
-	}
-	if err := m.saveProtocolSamples(storeCtx, now, protocols); err != nil {
-		return err
-	}
 	policies := buildPolicies(simpleQueues, queueTrees, mangleRules)
 	if !policyComplete && len(previous.Policies) > 0 {
 		policies = previous.Policies
@@ -1323,7 +1246,6 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		TerminalScope:          terminalScope.projection(),
 		TrafficScope:           trafficScope.projection(),
 		Capabilities:           buildCapabilities(strings.EqualFold(health.State, "enabled"), dhcpServerErr == nil && poolErr == nil),
-		Protocols:              protocols,
 		Policies:               policies,
 		Routes:                 routes,
 		DHCP:                   dhcp,
@@ -1340,9 +1262,6 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		details = m.terminalDetails
 	} else {
 		m.terminalRatesAt = ratesUpdatedAt
-	}
-	if !m.protocolAnalysis {
-		snapshot.Protocols = []model.ProtocolStat{}
 	}
 	mergeLatestTerminalMetadata(snapshot.Terminals, details, m.terminalDetails)
 	m.snapshot = snapshot
@@ -1510,14 +1429,11 @@ func preserveTerminalRateProjection(snapshot *model.DashboardSnapshot, details m
 		}
 		copyTerminalCurrentRates(&detail.Terminal, latest.Terminal)
 		detail.Connections = append([]model.TerminalConnection(nil), latest.Connections...)
-		detail.FlowCategories = append([]model.TerminalFlowCategory(nil), latest.FlowCategories...)
 		detail.FamilySummaries = cloneTerminalSummaries(latest.FamilySummaries)
-		detail.FamilyFlows = cloneFamilyFlows(latest.FamilyFlows)
 		detail.RatesUpdatedAt = latest.RatesUpdatedAt
 		details[id] = detail
 	}
 	snapshot.TerminalScopeSummaries = terminalScopeSummaries(snapshot.Terminals, scope)
-	snapshot.Protocols = append([]model.ProtocolStat(nil), source.Protocols...)
 	snapshot.Overview.ConnectionCount = source.Overview.ConnectionCount
 	snapshot.Overview.ConnectionProtocolCounts = source.Overview.ConnectionProtocolCounts
 }
@@ -1551,60 +1467,6 @@ func fillRateSampleGaps(samples []model.RateSample) []model.RateSample {
 		result = append(result, sample)
 	}
 	return result
-}
-
-func aggregateProtocols(details map[string]model.TerminalDetail) []model.ProtocolStat {
-	byKey := map[string]*model.ProtocolStat{}
-	for _, detail := range details {
-		for _, connection := range detail.Connections {
-			applicationID := strings.TrimSpace(connection.ApplicationID)
-			name := strings.TrimSpace(connection.Service)
-			key := "service:"
-			if applicationID != "" {
-				name = strings.TrimSpace(connection.Application)
-				key = "application:" + applicationID
-			} else {
-				if name == "" {
-					name = "未知服务"
-				}
-				key += name
-			}
-			stat := byKey[key]
-			if stat == nil {
-				source := connection.ApplicationSource
-				stat = &model.ProtocolStat{Name: name, Kind: connection.Protocol, ApplicationID: applicationID, Estimated: connection.Estimated, Source: source}
-				if applicationID == "" {
-					stat.Service = name
-				}
-				byKey[key] = stat
-			} else if stat.Source != connection.ApplicationSource && connection.ApplicationSource != "" {
-				stat.Source = "mixed"
-			}
-			stat.Connections++
-			stat.UploadBps += connection.UploadBps
-			stat.DownloadBps += connection.DownloadBps
-			stat.UploadBytes += connection.UploadBytes
-			stat.DownloadBytes += connection.DownloadBytes
-		}
-	}
-	result := make([]model.ProtocolStat, 0, len(byKey))
-	for _, stat := range byKey {
-		result = append(result, *stat)
-	}
-	sort.Slice(result, func(left, right int) bool {
-		return result[left].UploadBps+result[left].DownloadBps > result[right].UploadBps+result[right].DownloadBps
-	})
-	return result
-}
-
-func connectionDisplayName(connection model.TerminalConnection) string {
-	if application := strings.TrimSpace(connection.Application); application != "" {
-		return application
-	}
-	if service := strings.TrimSpace(connection.Service); service != "" {
-		return service
-	}
-	return "未知服务"
 }
 
 func buildPolicies(simple []routeros.SimpleQueue, trees []routeros.QueueTree, mangle []routeros.FirewallRule) []model.PolicyStat {
@@ -1768,7 +1630,6 @@ func (m *Monitor) buildTerminals(
 
 	builders := map[string]*terminalBuilder{}
 	connectionMap := map[string][]model.TerminalConnection{}
-	flowMap := map[string]map[string]*model.TerminalFlowCategory{}
 	connectionSnapshots := make([]store.ConnectionSnapshot, 0, len(connectionsV4)+len(connectionsV6))
 	merges := make([]store.TerminalMerge, 0)
 	mergeSeen := make(map[string]struct{})
@@ -1892,27 +1753,8 @@ func (m *Monitor) buildTerminals(
 
 			connectionSnapshots = append(connectionSnapshots, store.ConnectionSnapshot{Key: view.ConnectionKey, TerminalID: builder.ID, UploadBytes: view.CurrentUploadBytes, DownloadBytes: view.CurrentDownloadBytes, SeenAt: now})
 
-			row := terminalConnectionRow(ctx, m.applicationResolver, now, family, connection, view, routeLookup, builder.PrimaryInterface, m.protocolAnalysis)
+			row := terminalConnectionRow(family, connection, view, routeLookup, builder.PrimaryInterface)
 			connectionMap[builder.ID] = append(connectionMap[builder.ID], row)
-
-			if m.protocolAnalysis {
-				if flowMap[builder.ID] == nil {
-					flowMap[builder.ID] = map[string]*model.TerminalFlowCategory{}
-				}
-				name := connectionDisplayName(row)
-				flow := flowMap[builder.ID][name]
-				if flow == nil {
-					flow = &model.TerminalFlowCategory{
-						Name:      name,
-						Estimated: row.Estimated,
-					}
-					flowMap[builder.ID][name] = flow
-				}
-				flow.CurrentUploadBps += view.UploadBps
-				flow.CurrentDownloadBps += view.DownloadBps
-				flow.TotalUploadBytes += view.CurrentUploadBytes
-				flow.TotalDownloadBytes += view.CurrentDownloadBytes
-			}
 		}
 		return nil
 	}
@@ -2038,27 +1880,15 @@ func (m *Monitor) buildTerminals(
 			FamilyStats:        terminal.FamilyStats,
 		})
 
-		flows := []model.TerminalFlowCategory{}
-		familyFlows := map[string][]model.TerminalFlowCategory{
-			"ipv4": []model.TerminalFlowCategory{},
-			"ipv6": []model.TerminalFlowCategory{},
-		}
-		if m.protocolAnalysis {
-			flows = flattenFlows(flowMap[builder.ID])
-			familyFlows["ipv4"] = terminalFamilyFlows(connectionMap[builder.ID], "ipv4")
-			familyFlows["ipv6"] = terminalFamilyFlows(connectionMap[builder.ID], "ipv6")
-		}
 		details[builder.ID] = model.TerminalDetail{
-			Terminal:       terminal,
-			Connections:    sortConnections(connectionMap[builder.ID]),
-			FlowCategories: flows,
-			History:        history,
-			Capabilities:   terminalCapabilities(flows, history),
+			Terminal:     terminal,
+			Connections:  sortConnections(connectionMap[builder.ID]),
+			History:      history,
+			Capabilities: terminalCapabilities(history),
 			FamilySummaries: map[string]model.Terminal{
 				"ipv4": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv4"),
 				"ipv6": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv6"),
 			},
-			FamilyFlows: familyFlows,
 		}
 	}
 	sort.Slice(terminals, func(left, right int) bool {
@@ -2099,32 +1929,6 @@ func terminalFamilyStats(connections []model.TerminalConnection, family string) 
 		stats.ActiveDownloadBytes += connection.DownloadBytes
 	}
 	return stats
-}
-
-func terminalFamilyFlows(connections []model.TerminalConnection, family string) []model.TerminalFlowCategory {
-	return terminalFlowCategories(connections, family)
-}
-
-func terminalFlowCategories(connections []model.TerminalConnection, family string) []model.TerminalFlowCategory {
-	flows := map[string]*model.TerminalFlowCategory{}
-	for _, connection := range connections {
-		if family != "" && connection.Family != family {
-			continue
-		}
-		name := connectionDisplayName(connection)
-		flow := flows[name]
-		if flow == nil {
-			flow = &model.TerminalFlowCategory{Name: name, Estimated: connection.Estimated}
-			flows[name] = flow
-		} else if !connection.Estimated {
-			flow.Estimated = false
-		}
-		flow.CurrentUploadBps += connection.UploadBps
-		flow.CurrentDownloadBps += connection.DownloadBps
-		flow.TotalUploadBytes += connection.UploadBytes
-		flow.TotalDownloadBytes += connection.DownloadBytes
-	}
-	return flattenFlows(flows)
 }
 
 type connectionView struct {
@@ -2687,42 +2491,6 @@ func memoryUsedPercent(total, free int64) float64 {
 	return float64(total-free) * 100 / float64(total)
 }
 
-func classifyService(protocol string, ports ...string) string {
-	protocol = strings.ToLower(strings.TrimSpace(protocol))
-	port := ""
-	for _, candidate := range ports {
-		candidate = strings.TrimSpace(candidate)
-		if candidate != "" && candidate != "0" {
-			port = candidate
-			break
-		}
-	}
-
-	switch port {
-	case "80", "443", "8080", "8443":
-		return "HTTP协议"
-	case "53", "123":
-		return "网络通讯"
-	case "20", "21", "22", "445", "989", "990":
-		return "文件传输"
-	case "554", "8554", "1935":
-		return "网络视频"
-	case "6881", "6882", "6883", "6884", "6885":
-		return "网络下载"
-	}
-
-	switch protocol {
-	case "icmp", "icmpv6":
-		return "网络通讯"
-	case "udp":
-		return "常用协议"
-	case "tcp":
-		return "未知服务"
-	default:
-		return "其它服务"
-	}
-}
-
 func remoteAddress(connection routeros.FirewallConnection, localAddress string) string {
 	if strings.TrimSpace(localAddress) == strings.TrimSpace(connection.SrcAddress) {
 		return connection.DstAddress
@@ -2752,42 +2520,7 @@ func sortConnections(connections []model.TerminalConnection) []model.TerminalCon
 	return connections
 }
 
-func flattenFlows(input map[string]*model.TerminalFlowCategory) []model.TerminalFlowCategory {
-	if len(input) == 0 {
-		return nil
-	}
-	result := make([]model.TerminalFlowCategory, 0, len(input))
-	totalUpload := int64(0)
-	totalDownload := int64(0)
-	for _, item := range input {
-		totalUpload += item.TotalUploadBytes
-		totalDownload += item.TotalDownloadBytes
-		result = append(result, *item)
-	}
-	for index := range result {
-		if totalUpload > 0 {
-			result[index].UploadPercent = float64(result[index].TotalUploadBytes) * 100 / float64(totalUpload)
-		}
-		if totalDownload > 0 {
-			result[index].DownloadPercent = float64(result[index].TotalDownloadBytes) * 100 / float64(totalDownload)
-		}
-	}
-	sort.Slice(result, func(left, right int) bool {
-		leftBytes := result[left].TotalUploadBytes + result[left].TotalDownloadBytes
-		rightBytes := result[right].TotalUploadBytes + result[right].TotalDownloadBytes
-		return leftBytes > rightBytes
-	})
-	return result
-}
-
-func terminalCapabilities(flows []model.TerminalFlowCategory, history []model.TerminalHistoryEntry) []model.TerminalCapability {
-	flowStatus := "supported_now"
-	flowDetails := "基于当前活动连接的协议与端口进行面板侧估算，不是 RouterOS 原生应用识别。"
-	if len(flows) == 0 {
-		flowStatus = "limited"
-		flowDetails = "当前没有足够的活动连接来估算流量分布。"
-	}
-
+func terminalCapabilities(history []model.TerminalHistoryEntry) []model.TerminalCapability {
 	historyStatus := "supported_with_panel_persistence"
 	historyDetails := "历史记录来自面板本地累计快照，从面板开始运行后持续记录。"
 	if len(history) == 0 {
@@ -2797,7 +2530,6 @@ func terminalCapabilities(flows []model.TerminalFlowCategory, history []model.Te
 
 	return []model.TerminalCapability{
 		{Tab: "连接详情", Status: "supported_now", Details: "来自当前 RouterOS 连接跟踪表。"},
-		{Tab: "流量分布", Status: flowStatus, Details: flowDetails},
 		{Tab: "历史记录", Status: historyStatus, Details: historyDetails},
 	}
 }

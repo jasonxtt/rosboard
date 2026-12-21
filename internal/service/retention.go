@@ -36,9 +36,6 @@ func (m *Monitor) runRetentionMaintenance(ctx context.Context, ticks <-chan time
 		sampleBefore := now.Add(-time.Duration(m.cfg.SampleRetentionHours) * time.Hour)
 		err := m.store.PruneMonitoringState(passCtx, sampleBefore,
 			now.Add(-2*time.Hour), now.Add(-terminalHistoryRetention), now.Add(-35*24*time.Hour))
-		if err == nil {
-			err = m.store.PruneDNSState(passCtx, sampleBefore, now.Add(-dnsFeatureMaxAge))
-		}
 		cancel()
 		if err == nil {
 			// Only after a complete pass, so the freed space reflects the backlog.

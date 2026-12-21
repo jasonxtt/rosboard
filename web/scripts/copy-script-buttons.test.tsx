@@ -37,18 +37,6 @@ test('all Aurora generated-script copy callsites use the Chinese text button', (
   }
 })
 
-test('all Compact generated-script copy callsites use Chinese text states', () => {
-  const source = readSource('compact/App.tsx')
-  const matches = source.match(/<button\b[^>]*className="toolbar-button copy-script-button"[^>]*>[\s\S]*?<\/button>/g) ?? []
-
-  assert.equal(matches.length, 3, 'Compact must keep cleanup, onboarding, and replacement script copy callsites')
-  for (const match of matches) {
-    assert.match(match, /已复制/)
-    assert.match(match, /复制脚本/)
-    assert.doesNotMatch(match, /⧉|✓/)
-  }
-})
-
 test('Aurora script copy buttons keep the mobile touch target aligned with nearby controls', () => {
   const source = readFileSync(new URL('../src/styles/base.css', import.meta.url), 'utf8')
   assert.match(source, /@media \(max-width: 767px\)[\s\S]*?\.copy-script-button\s*\{\s*min-height: 40px;\s*height: 40px;/)

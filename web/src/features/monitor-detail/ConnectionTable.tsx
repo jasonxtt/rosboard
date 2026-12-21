@@ -5,18 +5,17 @@ import { useSortState } from './hooks'
 import { SortHeader } from './SortHeader'
 import type { TerminalConnection } from './api'
 
-type ConnectionSortKey = 'protocol' | 'application' | 'source' | 'destination' | 'upload' | 'download' | 'uploadBytes' | 'downloadBytes' | 'status' | 'route'
+type ConnectionSortKey = 'protocol' | 'source' | 'destination' | 'upload' | 'download' | 'uploadBytes' | 'downloadBytes' | 'status' | 'route'
 
 type ConnectionFilters = {
   protocol: string
-  application: string
   source: string
   destination: string
   status: string
   route: string
 }
 
-const EMPTY_FILTERS: ConnectionFilters = { protocol: '', application: '', source: '', destination: '', status: '', route: '' }
+const EMPTY_FILTERS: ConnectionFilters = { protocol: '', source: '', destination: '', status: '', route: '' }
 
 function routeText(connection: TerminalConnection): string {
   return [connection.routeTable, connection.matchedRule, ...connection.egressInterfaces, ...connection.routeGateways].filter(Boolean).join(' ')
@@ -31,7 +30,6 @@ function stateLabel(connection: TerminalConnection): string {
 function matches(connection: TerminalConnection, filters: ConnectionFilters): boolean {
   const includes = (haystack: string, needle: string) => haystack.toLowerCase().includes(needle.trim().toLowerCase())
   if (filters.protocol && !includes(connection.protocol, filters.protocol)) return false
-  if (filters.application && !includes([connection.application, connection.service ?? '', connection.matchedDomain ?? ''].join(' '), filters.application)) return false
   if (filters.source && !includes(`${connection.sourceAddress} ${connection.sourcePort}`, filters.source)) return false
   if (filters.destination && !includes(`${connection.destinationAddress} ${connection.destinationPort}`, filters.destination)) return false
   if (filters.status && !includes(`${stateLabel(connection)} ${connection.status}`, filters.status)) return false
@@ -44,8 +42,6 @@ function compareConnection(left: TerminalConnection, right: TerminalConnection, 
   switch (key) {
     case 'protocol':
       return text(left.protocol, right.protocol)
-    case 'application':
-      return text(left.application || left.service || '', right.application || right.service || '')
     case 'source':
       return text(`${left.sourceAddress}:${left.sourcePort}`, `${right.sourceAddress}:${right.sourcePort}`)
     case 'destination':
@@ -114,7 +110,6 @@ export function ConnectionTable({ connections, emptyLabel = '当前没有符合�
         <thead>
           <tr>
             {header('协议', 'protocol')}
-            {header('应用', 'application')}
             {header('源 → 目的', 'destination')}
             {header('↑ 速率', 'upload')}
             {header('↓ 速率', 'download')}
@@ -125,7 +120,6 @@ export function ConnectionTable({ connections, emptyLabel = '当前没有符合�
           </tr>
           <tr className="connection-filter-row">
             <th>{filterInput('protocol', '协议')}</th>
-            <th>{filterInput('application', '应用 / 域名')}</th>
             <th>
               <span className="connection-filter-pair">
                 {filterInput('source', '来源地址/端口')}
@@ -140,7 +134,7 @@ export function ConnectionTable({ connections, emptyLabel = '当前没有符合�
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={9} className="connection-empty">
+              <td colSpan={8} className="connection-empty">
                 {emptyLabel}
               </td>
             </tr>
@@ -149,19 +143,6 @@ export function ConnectionTable({ connections, emptyLabel = '当前没有符合�
               <tr key={connection.key || `${connection.sourceAddress}-${connection.destinationAddress}-${index}`}>
                 <td>
                   <Badge tone={connection.protocol === 'tcp' ? 'accent' : 'neutral'}>{connection.protocol ? connection.protocol.toUpperCase() : '-'}</Badge>
-                </td>
-                <td>
-                  <span className="connection-app">
-                    <span>
-                      {connection.application || connection.service || '-'}
-                      {connection.estimated ? (
-                        <Badge tone="warn" className="connection-estimated">
-                          估算
-                        </Badge>
-                      ) : null}
-                    </span>
-                    {connection.matchedDomain ? <small className="faint">{connection.matchedDomain}</small> : null}
-                  </span>
                 </td>
                 <td className="connection-endpoint">
                   <span className="num">{endpoint(connection.sourceAddress, connection.sourcePort)}</span>

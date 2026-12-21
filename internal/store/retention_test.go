@@ -149,13 +149,12 @@ func TestRetentionIndexesUpgradeAndReopen(t *testing.T) {
 func seedRetentionRows(t *testing.T, s *Store, count int) []retentionTable {
 	t.Helper()
 	cutoff := time.Unix(10000, 0)
-	tables := []retentionTable{{"interface_samples", "ts", cutoff}, {"connection_state", "last_seen", cutoff}, {"terminal_history", "ts", cutoff}, {"load_samples", "ts", cutoff}, {"protocol_samples", "ts", cutoff}}
+	tables := []retentionTable{{"interface_samples", "ts", cutoff}, {"connection_state", "last_seen", cutoff}, {"terminal_history", "ts", cutoff}, {"load_samples", "ts", cutoff}}
 	inserts := []string{
 		`INSERT INTO interface_samples SELECT ?, n, 'ether1', 1, 2 FROM nums`,
 		`INSERT INTO connection_state SELECT ?, printf('conn-%d',n), 'a', 1, 2, n FROM nums`,
 		`INSERT INTO terminal_history SELECT ?, 'a', n, 1, 2, 3 FROM nums`,
 		`INSERT INTO load_samples SELECT ?, n, 1, 2, 3, 4, 5, 6, 7 FROM nums`,
-		`INSERT INTO protocol_samples SELECT ?, n, 'tcp', 'protocol', 1, 2, 3 FROM nums`,
 	}
 	for i, q := range inserts {
 		q = `WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < ?) ` + q
@@ -368,42 +367,6 @@ func TestTerminalMergeUsesConnectionTerminalIndex(t *testing.T) {
 		if !strings.Contains(plan, "idx_connection_state_device_terminal") {
 			t.Fatalf("terminal merge scans connection_state: %s", plan)
 		}
-	}
-}
-
-func TestPruneDNSStateKeepsRecentRows(t *testing.T) {
-	root, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	s, err := root.OpenDevice("dns")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cutoff := time.Unix(10000, 0)
-	for i, at := range []time.Time{cutoff.Add(-time.Second), cutoff, cutoff.Add(time.Second)} {
-		if _, err := s.db.Exec(`INSERT INTO dns_observations (dedupe_key, trace_id, client_ip, domain, answer_ip, query_type, query_time_ns, ttl, ingested_at_ns) VALUES (?, 't', 'c', 'd', 'a', 'A', ?, 60, 0)`, fmt.Sprint(i), at.UnixNano()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.db.Exec(`INSERT INTO dns_features (client_ip, domain, answer_ip, query_type, first_seen_ns, last_seen_ns, hit_count, last_ttl) VALUES ('c', ?, 'a', 'A', 0, ?, 1, 60)`, fmt.Sprint(i), at.UnixNano()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.PruneDNSState(context.Background(), cutoff, cutoff); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"dns_observations", "dns_features"} {
-		var count int
-		if err := s.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 2 {
-			t.Fatalf("%s kept %d rows, want 2", table, count)
-		}
-	}
-	if plan := queryPlan(t, s, `SELECT rowid FROM dns_features WHERE last_seen_ns < ? ORDER BY last_seen_ns LIMIT 500`, 1); !strings.Contains(plan, "idx_dns_features_last_seen") || strings.Contains(plan, "TEMP B-TREE") {
-		t.Fatalf("unbounded DNS feature retention plan: %s", plan)
 	}
 }
 

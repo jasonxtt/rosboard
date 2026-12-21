@@ -64,31 +64,25 @@ func TestFleetOverviewRouteIsReadOnlyAndAvailableWithoutDevices(t *testing.T) {
 	}
 }
 
-func TestMosDNSRoutesRequireDeviceID(t *testing.T) {
-	server := NewServer(config.Config{ProtocolAnalysis: config.ProtocolAnalysisConfig{Enabled: true}}, nil, nil)
+func TestRetiredRecognitionAndProtocolRoutesReturnNotFound(t *testing.T) {
+	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
+	server := NewServer(config.Config{}, monitor, nil)
 
-	missingResponse := httptest.NewRecorder()
-	server.ServeHTTP(missingResponse, httptest.NewRequest(http.MethodGet, "/api/mosdns", nil))
-	if missingResponse.Code != http.StatusBadRequest {
-		t.Fatalf("MosDNS status without deviceId: status=%d body=%s", missingResponse.Code, missingResponse.Body.String())
-	}
-
-	statusResponse := httptest.NewRecorder()
-	server.ServeHTTP(statusResponse, httptest.NewRequest(http.MethodGet, "/api/mosdns?deviceId=missing", nil))
-	if statusResponse.Code != http.StatusOK || !strings.Contains(statusResponse.Body.String(), `"enabled":false`) {
-		t.Fatalf("MosDNS status route failed: status=%d body=%s", statusResponse.Code, statusResponse.Body.String())
-	}
-
-	observationsMissing := httptest.NewRecorder()
-	server.ServeHTTP(observationsMissing, httptest.NewRequest(http.MethodGet, "/api/mosdns/observations", nil))
-	if observationsMissing.Code != http.StatusBadRequest {
-		t.Fatalf("MosDNS observations without deviceId: status=%d body=%s", observationsMissing.Code, observationsMissing.Body.String())
-	}
-
-	observationsResponse := httptest.NewRecorder()
-	server.ServeHTTP(observationsResponse, httptest.NewRequest(http.MethodGet, "/api/mosdns/observations?deviceId=missing", nil))
-	if observationsResponse.Code != http.StatusOK || !strings.Contains(observationsResponse.Body.String(), `"observations":[]`) {
-		t.Fatalf("MosDNS observations route failed: status=%d body=%s", observationsResponse.Code, observationsResponse.Body.String())
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/mosdns?deviceId=default"},
+		{http.MethodGet, "/api/mosdns/observations?deviceId=default"},
+		{http.MethodGet, "/api/recognition?deviceId=default"},
+		{http.MethodPost, "/api/settings/recognition"},
+		{http.MethodGet, "/api/protocols"},
+	} {
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("%s %s: status=%d want 404, body=%s", tc.method, tc.path, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -135,12 +129,10 @@ func TestSettingsReturnsEffectiveConfig(t *testing.T) {
 			TrafficInterfaces: []string{"pppoe-out1"},
 		},
 		Devices: []config.DeviceConfig{{
-			ID:               config.DefaultDeviceID,
-			Name:             "RouterOS",
-			Enabled:          true,
-			RouterOS:         config.RouterOSConfig{BaseURL: "http://router.test", Username: "admin", Password: "super-secret", TrafficInterfaces: []string{"pppoe-out1"}},
-			ProtocolAnalysis: true,
-			FeatureLibrary:   config.FeatureLibraryConfig{Enabled: true, SourceURL: "https://example.test/library.yml"},
+			ID:       config.DefaultDeviceID,
+			Name:     "RouterOS",
+			Enabled:  true,
+			RouterOS: config.RouterOSConfig{BaseURL: "http://router.test", Username: "admin", Password: "super-secret", TrafficInterfaces: []string{"pppoe-out1"}},
 		}},
 	}
 	monitor := service.NewMonitor(cfg, nil, nil, log.Default())
@@ -172,9 +164,6 @@ func TestSettingsReturnsEffectiveConfig(t *testing.T) {
 			TerminalPollIntervalSeconds int `json:"terminalPollIntervalSeconds"`
 			SampleRetentionHours        int `json:"sampleRetentionHours"`
 		} `json:"collection"`
-		ProtocolAnalysis struct {
-			Enabled bool `json:"enabled"`
-		} `json:"protocolAnalysis"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
@@ -205,11 +194,10 @@ func TestSettingsReturnsEffectiveConfig(t *testing.T) {
 		payload.Collection.SampleRetentionHours != cfg.SampleRetentionHours {
 		t.Fatalf("unexpected collection settings: %+v", payload.Collection)
 	}
-	if payload.ProtocolAnalysis.Enabled || !strings.Contains(response.Body.String(), `"protocolAnalysis":true`) {
-		t.Fatalf("unexpected protocol analysis projection: %+v", payload.ProtocolAnalysis)
-	}
-	if !strings.Contains(response.Body.String(), `"featureLibrary":{"enabled":false`) || strings.Contains(response.Body.String(), "example.test/library.yml") {
-		t.Fatalf("retired feature library must not be exposed as active settings: %s", response.Body.String())
+	for _, retired := range []string{"protocolAnalysis", "featureLibrary", "mosdns"} {
+		if strings.Contains(response.Body.String(), retired) {
+			t.Fatalf("retired setting %q must not appear in settings response: %s", retired, response.Body.String())
+		}
 	}
 }
 
@@ -323,125 +311,6 @@ func TestCollectionSettingsRejectsNonPositiveValues(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-func TestRecognitionSettingsPostSavesPerDeviceRecognition(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	cfg := config.Config{
-		Path: path, DataDir: t.TempDir(), PollIntervalSeconds: 10, RealtimePollIntervalSeconds: 1, TerminalPollIntervalSeconds: 3, SampleRetentionHours: 48,
-		Devices: []config.DeviceConfig{
-			{ID: "edge", Name: "Edge", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://edge.test", Username: "u", Password: "p"}, FeatureLibrary: config.FeatureLibraryConfig{Enabled: true, SourceURL: "https://example.test/legacy.yml", RefreshIntervalHours: 24, MatchWindowMinutes: 45}},
-			{ID: "core", Name: "Core", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://core.test", Username: "u", Password: "p"}},
-		},
-	}
-	server := NewServer(cfg, nil, nil)
-	request := httptest.NewRequest(http.MethodPost, "/api/settings/recognition", strings.NewReader(`{
-		"devices":[
-			{"id":"edge","protocolAnalysis":true,"mosdns":{"enabled":true,"baseUrl":"10.0.0.4","syncIntervalMinutes":15,"matchWindowMinutes":22}},
-			{"id":"core","protocolAnalysis":true,"mosdns":{"enabled":false,"baseUrl":"","syncIntervalMinutes":30,"matchWindowMinutes":30}}
-		]
-	}`))
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	loaded, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edge, found := loaded.Device("edge")
-	if !found || !edge.ProtocolAnalysis {
-		t.Fatalf("edge protocol analysis was not saved: %#v", edge)
-	}
-	if !edge.MosDNS.Enabled || edge.MosDNS.BaseURL != "http://10.0.0.4" || edge.MosDNS.SyncIntervalMinutes != 15 || edge.MosDNS.MatchWindowMinutes != 22 {
-		t.Fatalf("edge device MosDNS was not saved: %#v", edge.MosDNS)
-	}
-	if !edge.FeatureLibrary.Enabled || edge.FeatureLibrary.SourceURL != "https://example.test/legacy.yml" || edge.FeatureLibrary.RefreshIntervalHours != 24 || edge.FeatureLibrary.MatchWindowMinutes != 45 {
-		t.Fatalf("legacy feature library fields must be preserved but not actively saved: %#v", edge.FeatureLibrary)
-	}
-	core, found := loaded.Device("core")
-	if !found || core.MosDNS.Enabled || core.FeatureLibrary.Enabled {
-		t.Fatalf("core device recognition settings were not saved: %#v", core)
-	}
-}
-
-func TestRecognitionSettingsMasterSwitchDoesNotDisableMosDNS(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	cfg := config.Config{
-		Path: path, DataDir: t.TempDir(), PollIntervalSeconds: 10, RealtimePollIntervalSeconds: 1, TerminalPollIntervalSeconds: 3, SampleRetentionHours: 48,
-		Devices: []config.DeviceConfig{
-			{ID: "edge", Name: "Edge", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://edge.test", Username: "u", Password: "p"}, ProtocolAnalysis: true, FeatureLibrary: config.FeatureLibraryConfig{Enabled: true, SourceURL: "https://example.test/legacy.yml", RefreshIntervalHours: 168, MatchWindowMinutes: 30}},
-		},
-	}
-	server := NewServer(cfg, nil, nil)
-	request := httptest.NewRequest(http.MethodPost, "/api/settings/recognition", strings.NewReader(`{
-		"devices":[{"id":"edge","protocolAnalysis":false,"mosdns":{"enabled":true,"baseUrl":"10.0.0.3","syncIntervalMinutes":30,"matchWindowMinutes":18}}]
-	}`))
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	loaded, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edge, found := loaded.Device("edge")
-	if !found {
-		t.Fatal("edge device disappeared")
-	}
-	if edge.ProtocolAnalysis || !edge.MosDNS.Enabled || edge.MosDNS.BaseURL != "http://10.0.0.3" || edge.MosDNS.MatchWindowMinutes != 18 {
-		t.Fatalf("protocol analysis switch must not disable MosDNS: %#v", edge)
-	}
-	if !edge.FeatureLibrary.Enabled || edge.FeatureLibrary.SourceURL != "https://example.test/legacy.yml" {
-		t.Fatalf("legacy feature library fields must remain untouched: %#v", edge.FeatureLibrary)
-	}
-}
-
-func TestProtocolAPIGatesPerDevice(t *testing.T) {
-	server := NewServer(config.Config{
-		Devices: []config.DeviceConfig{
-			{ID: "edge", Name: "Edge", Enabled: true, ProtocolAnalysis: true, RouterOS: config.RouterOSConfig{BaseURL: "http://edge.test", Username: "u", Password: "p"}},
-			{ID: "core", Name: "Core", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://core.test", Username: "u", Password: "p"}},
-		},
-	}, nil, nil)
-
-	request := httptest.NewRequest(http.MethodGet, "/api/protocols?device=core", nil)
-	response := httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("protocol API status=%d body=%s", response.Code, response.Body.String())
-	}
-	var protocols struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &protocols); err != nil {
-		t.Fatal(err)
-	}
-	if protocols.Enabled {
-		t.Fatalf("device without protocol analysis must report enabled=false: %#v", protocols)
-	}
-
-	request = httptest.NewRequest(http.MethodGet, "/api/protocols?device=edge", nil)
-	response = httptest.NewRecorder()
-	server.ServeHTTP(response, request)
-	// With the per-device switch on, the request proceeds to the monitor path;
-	// without a monitor it degrades to setup-required instead of the disabled payload.
-	if response.Code == http.StatusOK && strings.Contains(response.Body.String(), `"enabled":false`) {
-		t.Fatalf("device with protocol analysis must not receive the disabled payload: %s", response.Body.String())
-	}
-
-	recognitionMissing := httptest.NewRecorder()
-	server.ServeHTTP(recognitionMissing, httptest.NewRequest(http.MethodGet, "/api/recognition", nil))
-	if recognitionMissing.Code != http.StatusBadRequest {
-		t.Fatalf("recognition status without deviceId: status=%d", recognitionMissing.Code)
-	}
-	recognitionResponse := httptest.NewRecorder()
-	server.ServeHTTP(recognitionResponse, httptest.NewRequest(http.MethodGet, "/api/recognition?deviceId=edge", nil))
-	if recognitionResponse.Code != http.StatusOK || !strings.Contains(recognitionResponse.Body.String(), `"protocolAnalysis":true`) {
-		t.Fatalf("recognition status=%d body=%s", recognitionResponse.Code, recognitionResponse.Body.String())
 	}
 }
 

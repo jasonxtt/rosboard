@@ -5,9 +5,7 @@ import { JSDOM } from 'jsdom'
 import { ContainerEditor } from '../src/features/containers/ContainerEditor.tsx'
 import { ContainerPage } from '../src/features/containers/ContainerPage.tsx'
 import { auroraContainerPresentation } from '../src/pages/ContainerPresentation.tsx'
-import { compactContainerPresentation } from '../src/compact/features/containers/presentation.tsx'
 import { ContainerPresentationProvider } from '../src/features/containers/ContainerUI.tsx'
-import CompactContainers from '../src/compact/features/containers/ContainersPage.tsx'
 import {
   memoryLimitMB,
   editDraft,
@@ -389,7 +387,6 @@ test('edit retains values and shared VETH fields are locked without hiding secti
 
 for (const [name, Page] of [
   ['Aurora contract', ContainerPage],
-  ['Compact', CompactContainers],
 ] as const)
   test(`${name}: production capabilities disable every RouterOS write while keeping logs and configuration readable`, async () => {
     const env = installDOM(),
@@ -1896,7 +1893,6 @@ test('resource switch starts off, preserves hidden values, submits inheritance o
 
 for (const [name, Page] of [
   ['Aurora contract', ContainerPage],
-  ['Compact', CompactContainers],
 ] as const)
   test(`${name}: large list composes pagination, numeric sorting, search and status filters`, async () => {
     const env = installDOM(),
@@ -2024,7 +2020,6 @@ test('memory editor displays existing RouterOS units and byte limits in MB', () 
 
 for (const [name, presentation, surfaceClass, tableClass] of [
   ['Aurora', auroraContainerPresentation, 'glass', 'table'],
-  ['Compact', compactContainerPresentation, 'panel', 'data-table'],
 ] as const) {
   test(`${name}: flat row action icons carry tips and destructive actions confirm before writing`, async () => {
     const env = installDOM()

@@ -19,7 +19,6 @@ const pageComponents: Record<View, LazyExoticComponent<ComponentType>> = {
   overview: lazy(() => import('../pages/OverviewPage')),
   interfaces: lazy(() => import('../pages/InterfacesPage')),
   terminals: lazy(() => import('../pages/TerminalsPage')),
-  protocols: lazy(() => import('../pages/ProtocolsPage')),
   policies: lazy(() => import('../pages/PoliciesPage')),
   dhcp: lazy(() => import('../pages/DhcpPage')),
   routes: lazy(() => import('../pages/RoutesPage')),
@@ -29,7 +28,6 @@ const pageComponents: Record<View, LazyExoticComponent<ComponentType>> = {
   'traffic-rules': TrafficRulesPage,
   'policy-routing': TrafficRulesPage,
   'access-control': TrafficRulesPage,
-  recognition: lazy(() => import('../pages/RecognitionPage')),
   containers: lazy(() => import('../pages/ContainersPage')),
   settings: lazy(() => import('../pages/SettingsPage')),
 }

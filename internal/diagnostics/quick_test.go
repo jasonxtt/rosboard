@@ -46,7 +46,10 @@ func TestQuickReadsExistingSQLiteStore(t *testing.T) {
 		t.Fatalf("disabled device overall = %q, want %q", report.Overall, OverallHealthy)
 	}
 	for _, finding := range report.Findings {
-		if (finding.ID == "routeros.connection" || finding.ID == "recognition.mosdns") && finding.AffectsOverall {
+		if finding.ID == "recognition.mosdns" {
+			t.Fatalf("retired finding %q should not be emitted", finding.ID)
+		}
+		if finding.ID == "routeros.connection" && finding.AffectsOverall {
 			t.Fatalf("optional/disabled finding %q unexpectedly affects overall", finding.ID)
 		}
 		if finding.ID == "system.storage" {

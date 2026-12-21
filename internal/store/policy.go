@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"rosboard/internal/accesscontrol"
-	"rosboard/internal/applicationpreset"
 	"rosboard/internal/policyv2"
 )
 
@@ -469,33 +468,6 @@ func (r *PolicyRepository) findTargetListByPresetKind(ctx context.Context, prese
 
 func (r *PolicyRepository) FindTargetListByPresetKind(ctx context.Context, presetID, kind string) (policyv2.TargetList, error) {
 	return r.findTargetListByPresetKind(ctx, presetID, kind)
-}
-
-func (r *PolicyRepository) ListPresetDomainEntries(ctx context.Context) ([]applicationpreset.DomainEntry, error) {
-	rows, err := r.store.db.QueryContext(ctx, `SELECT s.preset_id, s.name, r.rule_type, r.domain
-		FROM policy_v2_sources s
-		JOIN policy_v2_source_rules r ON r.version_id = COALESCE(NULLIF(s.pending_version_id, ''), NULLIF(s.active_version_id, ''))
-		WHERE trim(s.preset_id) <> '' AND s.kind = 'domain' AND s.pending_delete = 0
-		ORDER BY s.preset_id, r.rule_type, r.domain`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	entries := make([]applicationpreset.DomainEntry, 0)
-	for rows.Next() {
-		var entry applicationpreset.DomainEntry
-		if err := rows.Scan(&entry.PresetID, &entry.Name, &entry.RuleType, &entry.Domain); err != nil {
-			return nil, err
-		}
-		if entry.RuleType == "DOMAIN" || entry.RuleType == "DOMAIN-SUFFIX" {
-			if preset, ok := applicationpreset.Default().Get(entry.PresetID); ok {
-				entry.Name = preset.Name
-				entry.Category = preset.Category
-			}
-			entries = append(entries, entry)
-		}
-	}
-	return entries, rows.Err()
 }
 
 func (r *PolicyRepository) SavePendingTargetListVersion(ctx context.Context, version policyv2.TargetListVersion, rules []policyv2.TargetListRule) error {

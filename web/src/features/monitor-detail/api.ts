@@ -1,7 +1,7 @@
 /**
  * Slice-2 monitor feature API layer: contracts not yet in lib/types
- * (terminal detail, connections, interface detail, protocols envelope,
- * system resource) plus the device-scoped fetchers for the monitor pages.
+ * (terminal detail, connections, interface detail, system resource) plus
+ * the device-scoped fetchers for the monitor pages.
  * All payloads arrive as `unknown` and are parsed through the lib guards.
  */
 
@@ -21,7 +21,6 @@ import {
   parseLoadSample,
   parseOverview,
   parsePolicyStat,
-  parseProtocolStat,
   parseRateSample,
   parseRouteStat,
   parseTerminal,
@@ -30,7 +29,6 @@ import {
   type LoadSample,
   type Overview,
   type PolicyStat,
-  type ProtocolStat,
   type RateSample,
   type RouteStat,
   type Terminal,
@@ -46,10 +44,6 @@ export type LoadWindow = '1h' | '1d' | '1w' | '1m'
 export type TerminalConnection = {
   key: string
   family: string
-  application: string
-  service?: string
-  matchedDomain?: string
-  applicationSource?: string
   protocol: string
   sourceAddress: string
   sourcePort: string
@@ -68,18 +62,6 @@ export type TerminalConnection = {
   matchedRule: string
   routeGateways: string[]
   egressInterfaces: string[]
-  estimated: boolean
-}
-
-export type TerminalFlowCategory = {
-  name: string
-  currentUploadBps: number
-  currentDownloadBps: number
-  totalUploadBytes: number
-  totalDownloadBytes: number
-  uploadPercent: number
-  downloadPercent: number
-  estimated: boolean
 }
 
 export type TerminalHistoryEntry = {
@@ -95,29 +77,12 @@ export type TerminalDetail = {
   terminal: Terminal
   ratesUpdatedAt: string
   connections: TerminalConnection[]
-  flowCategories: TerminalFlowCategory[]
   history: TerminalHistoryEntry[]
   capabilities: TerminalCapability[]
   familySummaries: Record<'ipv4' | 'ipv6', Terminal | null>
-  familyFlows: Record<'ipv4' | 'ipv6', TerminalFlowCategory[]>
 }
 
 export type InterfaceDetail = { interface: InterfaceStatus; samples: RateSample[] }
-
-export type ProtocolHistorySample = {
-  timestamp: string
-  name: string
-  kind: string
-  connections: number
-  uploadBps: number
-  downloadBps: number
-}
-
-export type ProtocolResponse = {
-  protocols: ProtocolStat[]
-  history: ProtocolHistorySample[]
-  enabled: boolean
-}
 
 export type SystemResourceCPU = { cpu: string; load: string; irq: string; disk: string }
 export type SystemResourceIRQ = { cpu: string; activeCpu: string; count: string; irq: string; users: string }
@@ -168,10 +133,6 @@ function parseConnection(value: unknown): TerminalConnection {
   return {
     key: safeString(o.key),
     family: safeString(o.family) || 'ipv4',
-    application: safeString(o.application),
-    service: safeString(o.service) || undefined,
-    matchedDomain: safeString(o.matchedDomain) || undefined,
-    applicationSource: safeString(o.applicationSource) || undefined,
     protocol: safeString(o.protocol),
     sourceAddress: safeString(o.sourceAddress),
     sourcePort: safeString(o.sourcePort),
@@ -190,21 +151,6 @@ function parseConnection(value: unknown): TerminalConnection {
     matchedRule: safeString(o.matchedRule),
     routeGateways: safeStringArray(o.routeGateways),
     egressInterfaces: safeStringArray(o.egressInterfaces),
-    estimated: safeBoolean(o.estimated),
-  }
-}
-
-function parseFlowCategory(value: unknown): TerminalFlowCategory {
-  const o = safeObject(value)
-  return {
-    name: safeString(o.name),
-    currentUploadBps: safeNumber(o.currentUploadBps),
-    currentDownloadBps: safeNumber(o.currentDownloadBps),
-    totalUploadBytes: safeNumber(o.totalUploadBytes),
-    totalDownloadBytes: safeNumber(o.totalDownloadBytes),
-    uploadPercent: safeNumber(o.uploadPercent),
-    downloadPercent: safeNumber(o.downloadPercent),
-    estimated: safeBoolean(o.estimated),
   }
 }
 
@@ -226,22 +172,16 @@ function parseFamilySummary(value: unknown): Terminal | null {
 export function parseTerminalDetail(value: unknown): TerminalDetail {
   const o = safeObject(value)
   const summaries = safeObject(o.familySummaries)
-  const flows = safeObject(o.familyFlows)
   return {
     terminal: parseTerminal(o.terminal),
     ratesUpdatedAt: safeString(o.ratesUpdatedAt),
     connections: safeArray<unknown>(o.connections).map(parseConnection),
-    flowCategories: safeArray<unknown>(o.flowCategories).map(parseFlowCategory),
     history: safeArray<unknown>(o.history).map(parseHistoryEntry),
     capabilities: safeArray<unknown>(o.capabilities).map((raw) => {
       const capability = safeObject(raw)
       return { tab: safeString(capability.tab), status: safeString(capability.status), details: safeString(capability.details) }
     }),
     familySummaries: { ipv4: parseFamilySummary(summaries.ipv4), ipv6: parseFamilySummary(summaries.ipv6) },
-    familyFlows: {
-      ipv4: safeArray<unknown>(flows.ipv4).map(parseFlowCategory),
-      ipv6: safeArray<unknown>(flows.ipv6).map(parseFlowCategory),
-    },
   }
 }
 
@@ -250,27 +190,6 @@ function parseInterfaceDetail(value: unknown): InterfaceDetail {
   return {
     interface: parseInterfaceStatus(o.interface),
     samples: safeArray<unknown>(o.samples).map(parseRateSample),
-  }
-}
-
-function parseProtocolHistorySample(value: unknown): ProtocolHistorySample {
-  const o = safeObject(value)
-  return {
-    timestamp: safeString(o.timestamp),
-    name: safeString(o.name),
-    kind: safeString(o.kind),
-    connections: safeNumber(o.connections),
-    uploadBps: safeNumber(o.uploadBps),
-    downloadBps: safeNumber(o.downloadBps),
-  }
-}
-
-export function parseProtocolResponse(value: unknown): ProtocolResponse {
-  const o = safeObject(value)
-  return {
-    protocols: safeArray<unknown>(o.protocols).map(parseProtocolStat),
-    history: safeArray<unknown>(o.history).map(parseProtocolHistorySample),
-    enabled: safeBoolean(o.enabled),
   }
 }
 
@@ -352,10 +271,6 @@ export function saveTerminalMetadata(scopedPath: ScopedPath, id: string, draft: 
 
 export function postTerminalViewerHeartbeat(scopedPath: ScopedPath): Promise<unknown> {
   return apiPost(scopedPath('/api/terminal-viewer-heartbeat'))
-}
-
-export function fetchProtocols(scopedPath: ScopedPath): Promise<ProtocolResponse> {
-  return apiGet(scopedPath('/api/protocols'), parseProtocolResponse)
 }
 
 export function fetchPolicies(scopedPath: ScopedPath): Promise<PolicyStat[]> {

@@ -75,13 +75,12 @@ type Server struct {
 }
 
 // RuntimeSync applies configuration mutations to live in-process runtimes
-// (monitors, MosDNS synchronizers, policy appliers, container workers) so
-// routine settings changes take effect immediately without restarting.
+// (monitors, policy appliers, container workers) so routine settings changes
+// take effect immediately without restarting.
 type RuntimeSync struct {
-	SyncDevice      func(cfg config.Config, device config.DeviceConfig) error
-	RemoveDevice    func(deviceID string)
-	SyncCollection  func(cfg config.Config) error
-	SyncRecognition func(cfg config.Config, deviceIDs []string) error
+	SyncDevice     func(cfg config.Config, device config.DeviceConfig) error
+	RemoveDevice   func(deviceID string)
+	SyncCollection func(cfg config.Config) error
 }
 
 func (s *Server) SetRuntimeSync(sync *RuntimeSync) {
@@ -127,21 +126,6 @@ func (s *Server) applyCollectionRuntime() bool {
 			return false
 		} else {
 			log.Printf("runtime hot-reload failed for collection settings: %v", err)
-		}
-	}
-	if s.restart != nil {
-		s.scheduleRestart()
-		return true
-	}
-	return false
-}
-
-func (s *Server) applyRecognitionRuntime(deviceIDs []string) bool {
-	if s.runtimeSync != nil && s.runtimeSync.SyncRecognition != nil {
-		if err := s.runtimeSync.SyncRecognition(s.configSnapshot(), deviceIDs); err == nil {
-			return false
-		} else {
-			log.Printf("runtime hot-reload failed for recognition settings (%v): %v", deviceIDs, err)
 		}
 	}
 	if s.restart != nil {
@@ -343,10 +327,6 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 		s.serveCollectionSettings(writer, request)
 		return
 	}
-	if request.URL.Path == "/api/settings/recognition" {
-		s.serveRecognitionSettings(writer, request)
-		return
-	}
 	if request.URL.Path == "/api/settings/restart" {
 		s.serveRestart(writer, request)
 		return
@@ -398,79 +378,6 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeJSON(writer, http.StatusOK, s.manager.FleetOverview(time.Now(), s.configSnapshot().Devices))
-		return
-	}
-	if request.URL.Path == "/api/mosdns" {
-		if request.Method != http.MethodGet {
-			writer.Header().Set("Allow", http.MethodGet)
-			writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		deviceID := strings.TrimSpace(request.URL.Query().Get("deviceId"))
-		if deviceID == "" {
-			writeError(writer, http.StatusBadRequest, "deviceId is required")
-			return
-		}
-		writeJSON(writer, http.StatusOK, s.manager.MosDNSStatus(deviceID))
-		return
-	}
-	if request.URL.Path == "/api/mosdns/observations" {
-		if request.Method != http.MethodGet {
-			writer.Header().Set("Allow", http.MethodGet)
-			writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		deviceID := strings.TrimSpace(request.URL.Query().Get("deviceId"))
-		if deviceID == "" {
-			writeError(writer, http.StatusBadRequest, "deviceId is required")
-			return
-		}
-		if s.store == nil {
-			writeJSON(writer, http.StatusOK, map[string]any{"observations": []any{}})
-			return
-		}
-		limit := 100
-		if raw := strings.TrimSpace(request.URL.Query().Get("limit")); raw != "" {
-			parsed, err := strconv.Atoi(raw)
-			if err != nil || parsed <= 0 || parsed > 500 {
-				writeError(writer, http.StatusBadRequest, "limit must be between 1 and 500")
-				return
-			}
-			limit = parsed
-		}
-		deviceStore := s.store.ForDevice(deviceID)
-		if deviceStore == nil {
-			writeError(writer, http.StatusServiceUnavailable, "device store is unavailable")
-			return
-		}
-		observations, err := deviceStore.DNSObservations(request.Context(), limit)
-		if err != nil {
-			writeError(writer, http.StatusInternalServerError, "failed to load MosDNS observations")
-			return
-		}
-		writeJSON(writer, http.StatusOK, map[string]any{"observations": observations})
-		return
-	}
-	if request.URL.Path == "/api/recognition" {
-		if request.Method != http.MethodGet {
-			writer.Header().Set("Allow", http.MethodGet)
-			writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		deviceID := strings.TrimSpace(request.URL.Query().Get("deviceId"))
-		if deviceID == "" {
-			writeError(writer, http.StatusBadRequest, "deviceId is required")
-			return
-		}
-		status := s.configRecognitionStatus(deviceID)
-		if s.manager != nil {
-			status = s.manager.RecognitionStatus(deviceID)
-		}
-		writeJSON(writer, http.StatusOK, status)
-		return
-	}
-	if request.URL.Path == "/api/protocols" && !s.deviceProtocolAnalysisEnabled(request) {
-		writeJSON(writer, http.StatusOK, map[string]any{"protocols": []any{}, "history": []any{}, "enabled": false})
 		return
 	}
 	monitor, monitorErr := s.monitorFor(request)
@@ -565,13 +472,6 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeJSON(writer, http.StatusOK, map[string]any{"window": windowName, "samples": samples, "trafficInterfaces": monitor.Snapshot().Overview.TrafficInterfaces})
-	case "/api/protocols":
-		history, err := monitor.ProtocolHistory(request.Context(), time.Now().UTC().Add(-30*time.Minute))
-		if err != nil {
-			writeError(writer, http.StatusInternalServerError, "failed to load protocol history")
-			return
-		}
-		writeJSON(writer, http.StatusOK, map[string]any{"protocols": monitor.Snapshot().Protocols, "history": history, "enabled": true})
 	case "/api/policies":
 		writeJSON(writer, http.StatusOK, map[string]any{"policies": monitor.Snapshot().Policies})
 	case "/api/routes":
@@ -626,25 +526,8 @@ type settingsDevice struct {
 	CleanupAvailable  bool                         `json:"cleanupAvailable"`
 	TrafficInterfaces []string                     `json:"trafficInterfaces"`
 	TrafficScope      config.TrafficScopeConfig    `json:"trafficScope"`
-	TerminalCIDRs     []string                     `json:"terminalCidrs"`
-	TerminalScope     config.TerminalScopeConfig   `json:"terminalScope"`
-	ProtocolAnalysis  bool                         `json:"protocolAnalysis"`
-	FeatureLibrary    settingsDeviceFeatureLibrary `json:"featureLibrary"`
-	MosDNS            settingsDeviceMosDNS         `json:"mosdns"`
-}
-
-type settingsDeviceMosDNS struct {
-	Enabled             bool   `json:"enabled"`
-	BaseURL             string `json:"baseUrl"`
-	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
-	MatchWindowMinutes  int    `json:"matchWindowMinutes"`
-}
-
-type settingsDeviceFeatureLibrary struct {
-	Enabled              bool   `json:"enabled"`
-	SourceURL            string `json:"sourceUrl"`
-	RefreshIntervalHours int    `json:"refreshIntervalHours"`
-	MatchWindowMinutes   int    `json:"matchWindowMinutes"`
+	TerminalCIDRs     []string                   `json:"terminalCidrs"`
+	TerminalScope     config.TerminalScopeConfig `json:"terminalScope"`
 }
 
 type settingsConnection struct {
@@ -700,11 +583,6 @@ func (s *Server) settingsResponse() settingsResponse {
 			PasswordSet:       strings.TrimSpace(device.RouterOS.Password) != "",
 			CleanupAvailable:  cleanupAvailable,
 			TrafficInterfaces: cloneStrings(device.RouterOS.TrafficInterfaces), TrafficScope: cloneTrafficScope(device.RouterOS.TrafficScope), TerminalCIDRs: cloneStrings(device.RouterOS.TerminalCIDRs), TerminalScope: cloneTerminalScope(device.RouterOS.TerminalScope),
-			ProtocolAnalysis: device.ProtocolAnalysis,
-			// Keep the retired response shape for older clients, but do not
-			// expose its stored runtime settings as active recognition state.
-			FeatureLibrary: settingsDeviceFeatureLibrary{},
-			MosDNS:         settingsDeviceMosDNS{Enabled: device.MosDNS.Enabled, BaseURL: device.MosDNS.BaseURL, SyncIntervalMinutes: device.MosDNS.SyncIntervalMinutes, MatchWindowMinutes: device.MosDNS.MatchWindowMinutes},
 		})
 	}
 	return settingsResponse{
@@ -749,43 +627,6 @@ func (s *Server) monitorFor(request *http.Request) (*service.Monitor, error) {
 		return s.monitor, nil
 	}
 	return nil, service.ErrDeviceUnavailable
-}
-
-// deviceProtocolAnalysisEnabled resolves the request's device (explicit query
-// parameter, else the first monitorable device, mirroring
-// MonitorForDevices's fallback) and reports that device's per-device
-// recognition master switch.
-func (s *Server) deviceProtocolAnalysisEnabled(request *http.Request) bool {
-	cfg := s.configSnapshot()
-	deviceID := strings.TrimSpace(request.URL.Query().Get("device"))
-	if deviceID == "" {
-		for _, device := range cfg.Devices {
-			if device.CollectEnabled() {
-				deviceID = device.ID
-				break
-			}
-		}
-	}
-	device, found := cfg.Device(deviceID)
-	return found && device.ProtocolAnalysis
-}
-
-// configRecognitionStatus projects the stored per-device recognition
-// configuration without live synchronizer counters (manager unavailable).
-func (s *Server) configRecognitionStatus(deviceID string) service.RecognitionStatus {
-	device, found := s.configSnapshot().Device(deviceID)
-	if !found {
-		return service.RecognitionStatus{}
-	}
-	return service.RecognitionStatus{
-		ProtocolAnalysis: device.ProtocolAnalysis,
-		MosDNS: service.MosDNSStatus{
-			Enabled:             device.MosDNS.Configured(),
-			BaseURL:             device.MosDNS.BaseURL,
-			SyncIntervalMinutes: device.MosDNS.SyncIntervalMinutes,
-			MatchWindowMinutes:  device.MosDNS.MatchWindowMinutes,
-		},
-	}
 }
 
 func (s *Server) deviceStatuses(includeArchived bool) []service.DeviceStatus {
@@ -834,23 +675,6 @@ type collectionSettingsRequest struct {
 	SampleRetentionHours        int `json:"sampleRetentionHours"`
 }
 
-type recognitionSettingsRequest struct {
-	Devices []recognitionDeviceSettings `json:"devices"`
-}
-
-type recognitionDeviceSettings struct {
-	ID               string                  `json:"id"`
-	ProtocolAnalysis bool                    `json:"protocolAnalysis"`
-	MosDNS           recognitionDeviceMosDNS `json:"mosdns"`
-}
-
-type recognitionDeviceMosDNS struct {
-	Enabled             bool   `json:"enabled"`
-	BaseURL             string `json:"baseUrl"`
-	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
-	MatchWindowMinutes  int    `json:"matchWindowMinutes"`
-}
-
 type deviceSettingsRequest struct {
 	Name               string                     `json:"name"`
 	Enabled            bool                       `json:"enabled"`
@@ -864,18 +688,10 @@ type deviceSettingsRequest struct {
 	TrafficScope       config.TrafficScopeConfig  `json:"trafficScope"`
 	TerminalCIDRs      []string                   `json:"terminalCidrs"`
 	TerminalScope      config.TerminalScopeConfig `json:"terminalScope"`
-	MosDNS             *deviceMosDNSSettings      `json:"mosdns"`
 	VerificationToken  string                     `json:"verificationToken"`
 	CompleteOnboarding bool                       `json:"completeOnboarding"`
 	DeferRestart       bool                       `json:"deferRestart"`
 	Confirmation       string                     `json:"confirmation"`
-}
-
-type deviceMosDNSSettings struct {
-	Enabled             bool   `json:"enabled"`
-	BaseURL             string `json:"baseUrl"`
-	SyncIntervalMinutes int    `json:"syncIntervalMinutes"`
-	MatchWindowMinutes  int    `json:"matchWindowMinutes"`
 }
 
 func shouldDeferDeviceRestart(payload deviceSettingsRequest) bool {
@@ -1314,78 +1130,6 @@ func (s *Server) serveCollectionSettings(writer http.ResponseWriter, request *ht
 	}
 
 	restarting := s.applyCollectionRuntime()
-	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
-}
-
-func (s *Server) serveRecognitionSettings(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost {
-		writer.Header().Set("Allow", http.MethodPost)
-		writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	if strings.TrimSpace(s.configSnapshot().Path) == "" {
-		writeError(writer, http.StatusBadRequest, "config path is required to save settings")
-		return
-	}
-
-	var payload recognitionSettingsRequest
-	if err := decodeJSONBody(writer, request, &payload); err != nil {
-		return
-	}
-	type deviceRecognition struct {
-		protocolAnalysis bool
-		mosDNS           config.MosDNSConfig
-	}
-	recognition := make(map[string]deviceRecognition, len(payload.Devices))
-	cfg := s.configSnapshot()
-	for _, device := range payload.Devices {
-		if _, found := cfg.Device(device.ID); !found {
-			writeError(writer, http.StatusBadRequest, "unknown device id in recognition settings")
-			return
-		}
-		mosDNS := config.MosDNSConfig{
-			Enabled:             device.MosDNS.Enabled,
-			BaseURL:             config.NormalizeMosDNSBaseURL(device.MosDNS.BaseURL),
-			SyncIntervalMinutes: device.MosDNS.SyncIntervalMinutes,
-			MatchWindowMinutes:  device.MosDNS.MatchWindowMinutes,
-		}
-		if mosDNS.SyncIntervalMinutes == 0 {
-			mosDNS.SyncIntervalMinutes = 5
-		}
-		if mosDNS.MatchWindowMinutes == 0 {
-			mosDNS.MatchWindowMinutes = 30
-		}
-		if mosDNS.Enabled && strings.TrimSpace(mosDNS.BaseURL) == "" {
-			writeError(writer, http.StatusBadRequest, "MosDNS 地址不能为空")
-			return
-		}
-		if mosDNS.Configured() && (mosDNS.SyncIntervalMinutes <= 0 || mosDNS.MatchWindowMinutes <= 0) {
-			writeError(writer, http.StatusBadRequest, "MosDNS 同步周期和匹配窗口必须为正数")
-			return
-		}
-		recognition[device.ID] = deviceRecognition{
-			protocolAnalysis: device.ProtocolAnalysis,
-			mosDNS:           mosDNS,
-		}
-	}
-
-	if err := s.saveSettings(func(next *config.Config) {
-		for index := range next.Devices {
-			if value, found := recognition[next.Devices[index].ID]; found {
-				next.Devices[index].ProtocolAnalysis = value.protocolAnalysis
-				next.Devices[index].MosDNS = value.mosDNS
-			}
-		}
-	}); err != nil {
-		writeError(writer, http.StatusInternalServerError, "failed to save settings")
-		return
-	}
-
-	updatedIDs := make([]string, 0, len(recognition))
-	for id := range recognition {
-		updatedIDs = append(updatedIDs, id)
-	}
-	restarting := s.applyRecognitionRuntime(updatedIDs)
 	writeJSON(writer, http.StatusOK, map[string]any{"ok": true, "restarting": restarting})
 }
 

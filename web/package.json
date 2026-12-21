@@ -12,7 +12,6 @@
     "check:ui-build": "node scripts/check-ui-build.mjs"
   },
   "dependencies": {
-    "echarts": "^6.1.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "uplot": "^1.6.32"

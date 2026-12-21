@@ -26,9 +26,6 @@ type Config struct {
 	TrustedProxyCIDRs           TrustedProxyConfig `yaml:"trusted_proxy_cidrs,omitempty"`
 	RouterOS                    RouterOSConfig     `yaml:"routeros,omitempty"`
 	Devices                     []DeviceConfig     `yaml:"devices,omitempty"`
-
-	// ProtocolAnalysis is runtime-only (see ProtocolAnalysisConfig).
-	ProtocolAnalysis ProtocolAnalysisConfig `yaml:"-"`
 }
 
 // TrustedProxyConfig controls whether rosboard uses the external origin
@@ -82,30 +79,6 @@ func (c TrustedProxyConfig) Clone() TrustedProxyConfig {
 	return TrustedProxyConfig{TrustAll: c.TrustAll, CIDRs: append([]string(nil), c.CIDRs...)}
 }
 
-type MosDNSConfig struct {
-	Enabled             bool   `yaml:"enabled" json:"enabled"`
-	BaseURL             string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	SyncIntervalMinutes int    `yaml:"sync_interval_minutes,omitempty" json:"sync_interval_minutes,omitempty"`
-	MatchWindowMinutes  int    `yaml:"match_window_minutes,omitempty" json:"match_window_minutes,omitempty"`
-}
-
-// ProtocolAnalysisConfig is a runtime-only carrier: recognition settings live
-// per device in DeviceConfig, and the manager copies the owning device's flag
-// here when building that device's monitor configuration. It is never
-// persisted as a global section.
-type ProtocolAnalysisConfig struct {
-	Enabled bool `yaml:"enabled" json:"enabled"`
-}
-
-// FeatureLibraryConfig is retained only so legacy per-device YAML can be
-// decoded and preserved while its match window migrates to MosDNS.
-type FeatureLibraryConfig struct {
-	Enabled              bool   `yaml:"enabled" json:"enabled"`
-	SourceURL            string `yaml:"source_url,omitempty" json:"source_url,omitempty"`
-	RefreshIntervalHours int    `yaml:"refresh_interval_hours,omitempty" json:"refresh_interval_hours,omitempty"`
-	MatchWindowMinutes   int    `yaml:"match_window_minutes,omitempty" json:"match_window_minutes,omitempty"`
-}
-
 const DefaultDeviceID = "default"
 
 // ContainerTransferConfig is private device configuration. An override never
@@ -147,9 +120,6 @@ type DeviceConfig struct {
 	SortOrder         int                     `yaml:"sort_order,omitempty"`
 	ManagedAccount    *ManagedRouterOSAccount `yaml:"managed_account,omitempty"`
 	RouterOS          RouterOSConfig          `yaml:"routeros"`
-	ProtocolAnalysis  bool                    `yaml:"protocol_analysis"`
-	FeatureLibrary    FeatureLibraryConfig    `yaml:"feature_library,omitempty"`
-	MosDNS            MosDNSConfig            `yaml:"mosdns,omitempty"`
 }
 
 func BoolPtr(value bool) *bool { return &value }
@@ -173,7 +143,7 @@ func (d DeviceConfig) ManagedEnabled() bool {
 }
 
 // CollectEnabled reports whether this device runs background real-time
-// monitoring/collection and MosDNS synchronization.
+// monitoring/collection.
 func (d DeviceConfig) CollectEnabled() bool {
 	return d.ManagedEnabled() && d.MonitoringFlag()
 }
@@ -368,15 +338,6 @@ func (c Config) validate() error {
 		if err := device.RouterOS.TrafficScope.validate(); err != nil {
 			return fmt.Errorf("devices[%d].routeros.traffic_scope: %w", index, err)
 		}
-		if device.MosDNS.Enabled && strings.TrimSpace(device.MosDNS.BaseURL) == "" {
-			return fmt.Errorf("devices[%d].mosdns.base_url is required when enabled", index)
-		}
-		if device.MosDNS.Configured() && device.MosDNS.SyncIntervalMinutes <= 0 {
-			return fmt.Errorf("devices[%d].mosdns.sync_interval_minutes must be positive", index)
-		}
-		if device.MosDNS.Configured() && device.MosDNS.MatchWindowMinutes <= 0 {
-			return fmt.Errorf("devices[%d].mosdns.match_window_minutes must be positive", index)
-		}
 	}
 	if len(c.Devices) == 0 {
 		if err := c.RouterOS.TerminalScope.validate(); err != nil {
@@ -407,20 +368,6 @@ func (c TrustedProxyConfig) validate() error {
 		return errors.New("trusted_proxy_cidrs cannot combine true with a CIDR list")
 	}
 	return validateCIDRs("trusted_proxy_cidrs", c.CIDRs)
-}
-
-// NormalizeMosDNSBaseURL keeps the config/client contract URL-shaped while
-// allowing the settings UI to accept a plain address such as 10.0.0.3.
-func NormalizeMosDNSBaseURL(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" || strings.Contains(value, "://") {
-		return value
-	}
-	return "http://" + value
-}
-
-func (c MosDNSConfig) Configured() bool {
-	return c.Enabled && strings.TrimSpace(c.BaseURL) != ""
 }
 
 func (scope TrafficScopeConfig) validate() error {
@@ -502,7 +449,6 @@ func (c *Config) normalizeDevices() {
 				Enabled:   true,
 				SortOrder: 1,
 				RouterOS:  c.RouterOS,
-				MosDNS:    MosDNSConfig{SyncIntervalMinutes: 5, MatchWindowMinutes: 30},
 			}}
 		}
 		return
@@ -510,16 +456,6 @@ func (c *Config) normalizeDevices() {
 	for index := range c.Devices {
 		c.Devices[index].ID = strings.TrimSpace(c.Devices[index].ID)
 		c.Devices[index].Name = strings.TrimSpace(c.Devices[index].Name)
-		c.Devices[index].MosDNS.BaseURL = NormalizeMosDNSBaseURL(c.Devices[index].MosDNS.BaseURL)
-		if c.Devices[index].MosDNS.SyncIntervalMinutes == 0 {
-			c.Devices[index].MosDNS.SyncIntervalMinutes = 5
-		}
-		if c.Devices[index].MosDNS.MatchWindowMinutes == 0 {
-			c.Devices[index].MosDNS.MatchWindowMinutes = c.Devices[index].FeatureLibrary.MatchWindowMinutes
-			if c.Devices[index].MosDNS.MatchWindowMinutes <= 0 {
-				c.Devices[index].MosDNS.MatchWindowMinutes = 30
-			}
-		}
 		if c.Devices[index].SortOrder < 0 {
 			c.Devices[index].SortOrder = 0
 		}

@@ -78,21 +78,6 @@ th.num .mon-sort-header {
   gap: 4px;
 }
 
-.connection-app {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.connection-app .connection-estimated {
-  margin-left: 6px;
-}
-
-.connection-app small {
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
 .connection-endpoint {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

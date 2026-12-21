@@ -129,6 +129,7 @@ export function consumePendingCleanup(): RouterOSCleanup | null {
 export function clearLocalPanelState(): void {
   try {
     resetSharedPanelPreferences()
+    window.localStorage.removeItem('rosboard:ui-variant')
     window.localStorage.removeItem('rosboard:selected-device')
     window.localStorage.removeItem('rosboard:refresh-ms')
     window.sessionStorage.removeItem(PENDING_CLEANUP_KEY)
