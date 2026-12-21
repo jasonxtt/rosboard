@@ -17,13 +17,14 @@ rosboard 提供「快速接入」方式简化 RouterOS 设备添加流程。
 ## 权限与安全
 
 - 生成的 RouterOS 专用账号权限固定为 `read,write,test,api,rest-api,ssh,ftp`。
-- `write` 用于策略路由分流与访问控制：rosboard 会创建/更新/删除 mangle、routing rule、routing table、address-list、DNS static 等对象。**所有写入对象都带 `rbs_` 前缀的归属标记，rosboard 只管理自己创建的对象**，不触碰人工配置。
+- `write` 用于流量规则和容器管理：rosboard 会创建/更新/删除 mangle、filter、routing rule、routing table、address-list、DNS static，以及容器、VETH、环境变量、挂载等对象。**所有写入对象都带 `rbs_` 前缀的归属标记，rosboard 只管理自己创建的对象**，不触碰人工配置。
+- `ssh` / `ftp` 用于 SFTP 传输容器镜像，无需开启 FTP 服务；只用监控和流量规则时路由器不必开启 SSH。
 - `api` 用于兼容部分 RouterOS 版本中 REST 的内部 API 登录通道；账号仍不具备 `policy`、`sensitive` 等高危权限。
 - 策略与规则下发前会做 RouterOS 能力探测（如定时规则的 `time` 字段支持情况）；不支持的能力会在页面以问题清单形式暴露，而不是静默失败。
 - 账号和密码仅保存在本地 `0600` 权限的 config.yaml 中，设置接口和配置导出不返回密码。
 - 脚本不会自动启用 www/www-ssl、SSH 或 FTP 服务，也不会修改防火墙、证书、主机密钥信任或容器写入开关。
 - 接入会话 15 分钟后在 rosboard 端失效，需重新生成。已粘贴到 RouterOS 创建的账号不会自动删除。
-- 归档由快速接入添加的设备后，rosboard 会显示一段不含密码的 RouterOS 清理脚本；该脚本删除专用用户，并且只在专用组没有其他用户时删除该组。清理前应确认不再恢复该设备。
+- 删除由快速接入添加的设备后，rosboard 会显示一段不含密码的 RouterOS 清理脚本（旧版本归档的设备可在「维护设置」中查看）；该脚本删除专用用户，并且只在专用组没有其他用户时删除该组。清理前应确认不再恢复该设备。
 
 ## 版本要求
 

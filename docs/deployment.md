@@ -82,14 +82,14 @@ validation path.
 - 默认更新状态位于程序旁的 `.rosboard-update/`，其中 `backup/previous/` 保留最近一次更新的完整恢复点。目录须仅服务账号可访问，备份包含敏感配置和数据库，不应提交或分享。
 - 可通过 systemd 环境变量 `ROSBOARD_UPDATE_BACKUP_DIR` 指定专用备份目录；需要空间容纳完整数据和程序。数据、程序和备份路径不得相互覆盖或含符号链接。备份失败会停止安装。
 - 设置 `ROSBOARD_UPDATE_DISABLED=1` 可禁用安装，仍允许检查版本。
-- 下载由服务器访问官方 GitHub，支持 Go HTTP 客户端的 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量。不使用第三方镜像。检查失败会保留缓存信息并明确显示失败；每次检查有 30 秒冷却。
+- 下载由服务器访问官方 GitHub，不使用第三方镜像。需要代理时在「面板设置 → 维护设置」中配置共享下载代理（与容器镜像拉取共用，支持 HTTP、HTTPS、SOCKS5）；不再读取 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量。检查失败会保留缓存信息并明确显示失败；每次检查有 30 秒冷却。
 - SHA-256 校验用于检测文件损坏，信任来源是固定的官方 GitHub 仓库和 HTTPS；第一版没有额外的发布签名系统。
 
 ### 手动升级与不可逆迁移
 
 通过 systemd 守护发起的**在线更新**会在替换前自动备份配置、数据目录与旧程序到 `backup/previous/`，启动失败时会自动回滚。但如果采用**手动替换二进制**或 **Docker 换镜像**（见 [Docker 部署 · 升级与更新](docker.md#升级与更新)），请务必先停止服务并手动备份 `config.yaml` 与完整 `data/` 目录再升级：
 
-- 移除 MosDNS 应用识别与协议分析功能后的版本在首次打开 SQLite 数据库时，会不可逆地删除已退役的四张旧表（`dns_observations`、`dns_features`、`mosdns_state`、`protocol_samples`），并在下次保存配置时移除旧识别字段（普通监控、终端、策略路由、访问控制和容器数据保留）。
+- v0.6.0 移除了 MosDNS 应用识别与协议分析功能，首次打开 SQLite 数据库时，会不可逆地删除已退役的四张旧表（`dns_observations`、`dns_features`、`mosdns_state`、`protocol_samples`），并在下次保存配置时移除旧识别字段（普通监控、终端、流量规则和容器数据保留）。
 - 仅切回旧版本二进制或旧镜像**不会**恢复已被删除的旧表和旧配置字段；如需完整回退，必须在启动旧版本前同时恢复升级前的配置和数据目录备份。
 
 ## 发布版本

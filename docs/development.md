@@ -64,12 +64,17 @@ docs/                    使用文档与界面截图
 internal/api/            HTTP API 与静态页面服务
 internal/config/         配置加载、校验与保存
 internal/routeros/       RouterOS REST API 客户端
-internal/service/        采集、关联与业务逻辑
+internal/service/        采集、关联、热加载与业务逻辑
 internal/policy/         分流目标源解析（Clash YAML / 域名 / IP / 远程订阅）
-internal/policyv2/       策略路由规范模型与调和引擎
-internal/accesscontrol/  访问控制规则模型与定时阻断
+internal/policyv2/       统一流量规则模型、RouterOS 编译器与调和引擎
+internal/accesscontrol/  阻断与定时窗口的底层模型（被流量规则复用）
+internal/containers/     RouterOS 原生容器读取、创建 / 更新 / 删除、Compose 与 docker run 导入
+internal/imagepull/      在 rosboard 主机上下载并校验镜像仓库镜像
+internal/downloadnet/    共享下载代理（镜像拉取与在线更新）
+internal/diagnostics/    诊断信息导出
+internal/auth/           管理员账号、会话与登录限流
 internal/ownership/      写入对象的 rbs_ 归属命名空间
-internal/subject/        规则主体抽象（被分流与访问控制共用）
+internal/subject/        规则来源（终端、网段）抽象
 internal/applicationpreset/ 内置应用预设目录
 internal/update/         在线更新与 supervisor 守护协议
 internal/store/          SQLite 持久化
