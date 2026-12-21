@@ -24,15 +24,6 @@ func TestLoadDefaultsToTieredPollingIntervals(t *testing.T) {
 	if len(cfg.Devices) != 1 || cfg.Devices[0].ID != DefaultDeviceID || !cfg.Devices[0].Enabled {
 		t.Fatalf("legacy routeros config was not normalized: %#v", cfg.Devices)
 	}
-	if cfg.Devices[0].MosDNS.Enabled || cfg.Devices[0].MosDNS.BaseURL != "" || cfg.Devices[0].MosDNS.SyncIntervalMinutes != 5 || cfg.Devices[0].MosDNS.MatchWindowMinutes != 30 {
-		t.Fatalf("unexpected per-device MosDNS defaults: %#v", cfg.Devices[0].MosDNS)
-	}
-	if cfg.Devices[0].ProtocolAnalysis || cfg.Devices[0].FeatureLibrary.Enabled || cfg.Devices[0].FeatureLibrary.SourceURL != "" || cfg.Devices[0].FeatureLibrary.RefreshIntervalHours != 0 || cfg.Devices[0].FeatureLibrary.MatchWindowMinutes != 0 {
-		t.Fatalf("unexpected per-device recognition defaults: %#v", cfg.Devices[0])
-	}
-	if len(cfg.Devices) != 1 || cfg.Devices[0].ID != DefaultDeviceID || !cfg.Devices[0].Enabled {
-		t.Fatalf("legacy routeros config was not normalized: %#v", cfg.Devices)
-	}
 }
 
 func TestLoadAndSaveTrustedProxyCIDRList(t *testing.T) {
@@ -150,9 +141,9 @@ func TestLegacyPolicyAccessIsIgnoredAndRemovedOnSave(t *testing.T) {
 	}
 }
 
-func TestLegacyGlobalRecognitionSectionsAreIgnoredAndRemovedOnSave(t *testing.T) {
+func TestLegacyRecognitionAndMosDNSFieldsAreIgnoredAndRemovedOnSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	payload := []byte("protocol_analysis:\n  enabled: true\nprotocol_analysis_migrated: true\nfeature_library:\n  enabled: true\n  source_url: https://example.test/library.yml\ndevices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n")
+	payload := []byte("protocol_analysis:\n  enabled: true\nprotocol_analysis_migrated: true\nfeature_library:\n  enabled: true\n  source_url: https://example.test/library.yml\nmosdns:\n  enabled: true\n  base_url: http://10.0.0.3\ndevices:\n  - id: edge\n    name: Edge\n    enabled: true\n    protocol_analysis: true\n    feature_library:\n      enabled: true\n      source_url: https://example.test/library.yml\n      match_window_minutes: 20\n    mosdns:\n      enabled: true\n      base_url: http://10.0.0.3\n      sync_interval_minutes: 5\n      match_window_minutes: 30\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n")
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +152,8 @@ func TestLegacyGlobalRecognitionSectionsAreIgnoredAndRemovedOnSave(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Devices) != 1 || cfg.Devices[0].ProtocolAnalysis || cfg.Devices[0].FeatureLibrary.Enabled {
-		t.Fatalf("legacy global recognition sections should be ignored: %#v", cfg)
+	if len(cfg.Devices) != 1 || cfg.Devices[0].ID != "edge" || cfg.Devices[0].RouterOS.BaseURL != "http://edge.test" {
+		t.Fatalf("device failed to load with legacy recognition fields: %#v", cfg.Devices)
 	}
 
 	if err := Save(path, cfg); err != nil {
@@ -172,85 +163,10 @@ func TestLegacyGlobalRecognitionSectionsAreIgnoredAndRemovedOnSave(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(saved), "\nprotocol_analysis:") || strings.Contains(string(saved), "\nfeature_library:") {
-		t.Fatalf("legacy global recognition sections survived save:\n%s", saved)
-	}
-}
-
-func TestLoadNormalizesPlainMosDNSAddress(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	payload := []byte("devices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n    mosdns:\n      enabled: true\n      base_url: 10.0.0.3\n")
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Devices) != 1 {
-		t.Fatalf("expected one device, got %#v", cfg.Devices)
-	}
-	if cfg.Devices[0].MosDNS.BaseURL != "http://10.0.0.3" || !cfg.Devices[0].MosDNS.Configured() {
-		t.Fatalf("plain MosDNS address was not normalized: %#v", cfg.Devices[0].MosDNS)
-	}
-}
-
-func TestLoadMigratesLegacyFeatureLibraryMatchWindowToMosDNS(t *testing.T) {
-	cases := []struct {
-		name   string
-		mosdns string
-		want   int
-	}{
-		{name: "legacy", mosdns: "", want: 20},
-		{name: "new value wins", mosdns: "    mosdns:\n      match_window_minutes: 15\n", want: 15},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			payload := []byte("devices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n    feature_library:\n      enabled: true\n      source_url: https://example.test/library.yml\n      refresh_interval_hours: 24\n      match_window_minutes: 20\n" + testCase.mosdns)
-			if err := os.WriteFile(path, payload, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			device := cfg.Devices[0]
-			if device.MosDNS.MatchWindowMinutes != testCase.want {
-				t.Fatalf("evidence window=%d, want %d; device=%+v", device.MosDNS.MatchWindowMinutes, testCase.want, device)
-			}
-			if device.FeatureLibrary.SourceURL != "https://example.test/library.yml" {
-				t.Fatalf("legacy feature library fields were not decoded: %+v", device.FeatureLibrary)
-			}
-		})
-	}
-}
-
-func TestLegacyGlobalMosDNSSectionIsIgnoredAndRemovedOnSave(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	payload := []byte("mosdns:\n  enabled: true\n  base_url: http://10.0.0.3\n  sync_interval_minutes: 30\ndevices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n")
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Devices) != 1 || cfg.Devices[0].MosDNS.Enabled {
-		t.Fatalf("legacy global MosDNS section should be ignored: %#v", cfg)
-	}
-
-	if err := Save(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(saved), "\nmosdns:") {
-		t.Fatalf("legacy global mosdns section survived save:\n%s", saved)
+	for _, retired := range []string{"protocol_analysis", "feature_library", "mosdns"} {
+		if strings.Contains(string(saved), retired) {
+			t.Fatalf("retired field %q survived save:\n%s", retired, saved)
+		}
 	}
 }
 
@@ -360,37 +276,6 @@ func TestValidateRejectsNonPositiveTieredPollingIntervals(t *testing.T) {
 	cfg.TerminalPollIntervalSeconds = 0
 	if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "terminal_poll_interval_seconds") {
 		t.Fatalf("expected terminal interval validation error, got %v", err)
-	}
-}
-
-func TestLoadCanDisableMosDNSAndRejectsInvalidEnabledInterval(t *testing.T) {
-	directory := t.TempDir()
-	disabledPath := filepath.Join(directory, "disabled.yaml")
-	if err := os.WriteFile(disabledPath, []byte("devices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n    mosdns:\n      enabled: false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(disabledPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Devices[0].MosDNS.Configured() {
-		t.Fatalf("MosDNS should be disabled: %#v", cfg.Devices[0].MosDNS)
-	}
-
-	invalidPath := filepath.Join(directory, "invalid.yaml")
-	if err := os.WriteFile(invalidPath, []byte("devices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n    mosdns:\n      enabled: true\n      base_url: 10.0.0.3\n      sync_interval_minutes: -1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(invalidPath); err == nil || !strings.Contains(err.Error(), "mosdns.sync_interval_minutes") {
-		t.Fatalf("expected invalid MosDNS interval error, got %v", err)
-	}
-
-	missingAddressPath := filepath.Join(directory, "missing-address.yaml")
-	if err := os.WriteFile(missingAddressPath, []byte("devices:\n  - id: edge\n    name: Edge\n    enabled: true\n    routeros:\n      base_url: http://edge.test\n      username: test\n      password: secret\n    mosdns:\n      enabled: true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(missingAddressPath); err == nil || !strings.Contains(err.Error(), "mosdns.base_url") {
-		t.Fatalf("expected missing MosDNS address error, got %v", err)
 	}
 }
 

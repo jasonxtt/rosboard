@@ -38,9 +38,6 @@ import type {
   LoadSample,
   Overview,
   PolicyStat,
-  ProtocolHistorySample,
-  ProtocolResponse,
-  ProtocolStat,
   RouteStat,
   RateSample,
   SettingsResponse,
@@ -74,12 +71,6 @@ type CollectionDraft = {
   realtimePollIntervalSeconds: number
   terminalPollIntervalSeconds: number
   sampleRetentionHours: number
-}
-type RecognitionDraft = {
-  id: string
-  name: string
-  protocolAnalysis: boolean
-  mosdns: { enabled: boolean; baseUrl: string; syncIntervalMinutes: number; matchWindowMinutes: number }
 }
 
 const RealtimeTrafficChart = lazy(() => import('./components/RealtimeTrafficChart').then((module) => ({ default: module.RealtimeTrafficChart })))
@@ -231,7 +222,7 @@ async function requestJSON(path: string, method: string, body?: unknown) {
 }
 const ContainersPage = lazy(() => import('./features/containers/ContainersPage'))
 
-const landingViews: ActiveView[] = ['containers', 'fleet', 'overview', 'interfaces', 'terminals', 'load', 'resource', 'protocols', 'policies', 'dhcp', 'routes', 'settings', 'target-library', 'policy-routing', 'access-control']
+const landingViews: ActiveView[] = ['containers', 'fleet', 'overview', 'interfaces', 'terminals', 'load', 'resource', 'policies', 'dhcp', 'routes', 'settings', 'target-library', 'policy-routing', 'access-control']
 
 function loadPanelPreferences(): PanelPreferences {
   const parsed = readPanelRecord()
@@ -261,33 +252,6 @@ function collectionDraftFromSettings(settings: SettingsResponse): CollectionDraf
     realtimePollIntervalSeconds: settings.collection.realtimePollIntervalSeconds,
     terminalPollIntervalSeconds: settings.collection.terminalPollIntervalSeconds,
     sampleRetentionHours: settings.collection.sampleRetentionHours,
-  }
-}
-
-function recognitionDraftFromSettings(settings: SettingsResponse, deviceID: string): RecognitionDraft | null {
-  const device = (settings?.devices ?? []).find((item) => item.id === deviceID && !item.archived)
-  if (!device) return null
-  return {
-    id: device.id,
-    name: device.name,
-    protocolAnalysis: device.protocolAnalysis,
-    mosdns: {
-      enabled: device.mosdns?.enabled ?? false,
-      baseUrl: device.mosdns ? mosDNSAddressFromBaseURL(device.mosdns.baseUrl) : '',
-      syncIntervalMinutes: device.mosdns?.syncIntervalMinutes || 5,
-      matchWindowMinutes: device.mosdns?.matchWindowMinutes || 30,
-    },
-  }
-}
-
-function mosDNSAddressFromBaseURL(value: string) {
-  const trimmed = value.trim()
-  if (!trimmed) return ''
-  try {
-    const parsed = new URL(trimmed.includes('://') ? trimmed : `http://${trimmed}`)
-    return `${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`
-  } catch {
-    return trimmed.replace(/^https?:\/\//i, '')
   }
 }
 
@@ -360,7 +324,6 @@ function normalizeTerminalDetail(detail: TerminalDetail): TerminalDetail {
     connection.routeInterfaces ??= []
     connection.egressInterfaces ??= []
   })
-  detail.flowCategories ??= []
   detail.history ??= []
   detail.capabilities ??= []
   detail.familySummaries ??= {} as TerminalDetail['familySummaries']
@@ -368,9 +331,6 @@ function normalizeTerminalDetail(detail: TerminalDetail): TerminalDetail {
     const summary = detail.familySummaries[family]
     if (summary) detail.familySummaries[family] = normalizeTerminal(summary)
   }
-  detail.familyFlows ??= {} as TerminalDetail['familyFlows']
-  detail.familyFlows.ipv4 ??= []
-  detail.familyFlows.ipv6 ??= []
   return detail
 }
 
@@ -819,8 +779,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
   }, [activeView, settingsSection])
   const [collectionSaving, setCollectionSaving] = useState(false)
   const [collectionMessage, setCollectionMessage] = useState<string | null>(null)
-  const [recognitionSaving, setRecognitionSaving] = useState(false)
-  const [recognitionMessage, setRecognitionMessage] = useState<string | null>(null)
   const [restartSaving, setRestartSaving] = useState(false)
   const [restartMessage, setRestartMessage] = useState<string | null>(null)
   const [restartPending, setRestartPending] = useState(false)
@@ -851,7 +809,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
   }
   const previewPanelTheme = useCallback((theme: PanelTheme) => setThemePreview(theme), [])
   const hasDashboard = dashboard !== null
-  const protocolAnalysisEnabled = settings?.devices.find((device) => device.id === selectedDeviceID)?.protocolAnalysis === true
 
 	// Reordering only changes display order: refresh settings and the device
 	// list immediately without flagging pending device changes or touching the
@@ -957,23 +914,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
     }
   }
 
-  const saveRecognitionSettings = async (draft: RecognitionDraft) => {
-    setRecognitionSaving(true)
-    setRecognitionMessage(null)
-    setRestartPending(false)
-    try {
-      await postJSON('/api/settings/recognition', { devices: [draft] })
-      setRecognitionMessage('已保存，面板正在重启并应用识别设置，请保持此页面打开...')
-      setRestartPending(true)
-      await waitForPanelRestart(() => setRecognitionMessage('面板正在启动，恢复后将自动刷新...'))
-    } catch (saveError) {
-      setRestartPending(false)
-      setRecognitionMessage(saveError instanceof Error ? saveError.message : '识别设置保存失败')
-    } finally {
-      setRecognitionSaving(false)
-    }
-  }
-
   const restartPanel = async () => {
     setRestartSaving(true)
     setRestartMessage(null)
@@ -1024,7 +964,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
         payload.interfaces = (payload.interfaces ?? []).map(normalizeInterface)
         payload.terminals = (payload.terminals ?? []).map(normalizeTerminal)
         payload.capabilities ??= []
-        payload.protocols ??= []
         payload.policies ??= []
         payload.routes ??= []
         payload.dhcp ??= { servers: [], pools: [], leases: [] }
@@ -1063,19 +1002,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
       if (timer) window.clearInterval(timer)
     }
   }, [activeView, dashboardRefreshMs, refreshNonce, restartPending, selectedDeviceID])
-
-  useEffect(() => {
-    // Wait for settings before judging the per-device switch, otherwise a
-    // protocols landing view is redirected away before the flag loads.
-    if (!settings || protocolAnalysisEnabled || activeView !== 'protocols') return
-    setActiveView('policies')
-    setSelectedTerminalID(null)
-  }, [activeView, protocolAnalysisEnabled, settings])
-
-  useEffect(() => {
-    if (protocolAnalysisEnabled || terminalTab !== 'flows') return
-    setTerminalTab('basic')
-  }, [protocolAnalysisEnabled, terminalTab])
 
   useEffect(() => {
     if (activeView !== 'overview' && activeView !== 'resource') return
@@ -1261,7 +1187,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
   const detailMode = activeView === 'terminals' && selectedTerminalID && terminalDetail
   const connectionDetailMode = Boolean(detailMode && terminalTab === 'connections')
   const terminalListMode = Boolean(activeView === 'terminals' && !detailMode)
-  const statusActive = activeView === 'interfaces' || activeView === 'terminals' || (activeView === 'protocols' && protocolAnalysisEnabled) || activeView === 'policies' || activeView === 'load' || activeView === 'resource' || activeView === 'routes' || activeView === 'dhcp'
+  const statusActive = activeView === 'interfaces' || activeView === 'terminals' || activeView === 'policies' || activeView === 'load' || activeView === 'resource' || activeView === 'routes' || activeView === 'dhcp'
   const monitorTabs: MonitorTabConfig | null = activeView === 'interfaces'
     ? {
         value: interfaceCategory,
@@ -1276,11 +1202,11 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
           options: [{ value: 'all', label: '全部' }, { value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' }],
           onChange: (value) => setTerminalFamily(value as TerminalFamily),
         }
-      : activeView === 'protocols' || activeView === 'policies'
+      : activeView === 'policies'
         ? {
             value: activeView,
             ariaLabel: '流量监控页面',
-            options: [...(protocolAnalysisEnabled ? [{ value: 'protocols', label: '协议统计' }] : []), { value: 'policies', label: '策略统计' }],
+            options: [{ value: 'policies', label: '策略统计' }],
             onChange: (value) => { setActiveView(value as ActiveView); setSelectedTerminalID(null) },
           }
         : activeView === 'dhcp' || activeView === 'routes'
@@ -1304,7 +1230,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
       ? 'topbar overview-topbar'
       : activeView === 'fleet'
         ? 'topbar fleet-topbar'
-        : activeView === 'containers' || activeView === 'settings' || activeView === 'target-library' || activeView === 'policy-routing' || activeView === 'access-control' || activeView === 'recognition'
+        : activeView === 'containers' || activeView === 'settings' || activeView === 'target-library' || activeView === 'policy-routing' || activeView === 'access-control'
           ? 'topbar settings-topbar'
           : monitorTabs
             ? activeView === 'terminals' ? 'topbar terminal-topbar monitor-topbar' : 'topbar monitor-topbar'
@@ -1318,7 +1244,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
     { key: 'diagnostics', label: '系统诊断', icon: 'alert' },
   ]
   const settingsSectionLabel = settingsSections.find((section) => section.key === settingsSection)?.label ?? '面板设置'
-  const hostActive = ['containers', 'target-library', 'policy-routing', 'access-control', 'recognition'].includes(activeView)
+  const hostActive = ['containers', 'target-library', 'policy-routing', 'access-control'].includes(activeView)
   const hasSecondary = statusActive || hostActive || activeView === 'settings'
 
   return (
@@ -1394,7 +1320,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
           <div className="menu-group">
             <button
               type="button"
-              className={activeView === 'containers' || activeView === 'target-library' || activeView === 'policy-routing' || activeView === 'access-control' || activeView === 'recognition' ? 'menu-item active' : 'menu-item'}
+              className={activeView === 'containers' || activeView === 'target-library' || activeView === 'policy-routing' || activeView === 'access-control' ? 'menu-item active' : 'menu-item'}
               aria-expanded={hostActive}
               aria-controls="host-settings-menu"
               onClick={() => { setActiveView('policy-routing'); setSelectedTerminalID(null) }}
@@ -1442,7 +1368,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
               >
                 <NavLabel icon="terminal" label="终端监控" />
               </button>
-              <button type="button" className={activeView === 'policies' || (activeView === 'protocols' && protocolAnalysisEnabled) ? 'submenu-item active' : 'submenu-item'} onClick={() => { setActiveView(protocolAnalysisEnabled ? 'protocols' : 'policies'); setSelectedTerminalID(null); setSidebarOpen(false) }}><NavLabel icon="traffic" label="流量监控" /></button>
+              <button type="button" className={activeView === 'policies' ? 'submenu-item active' : 'submenu-item'} onClick={() => { setActiveView('policies'); setSelectedTerminalID(null); setSidebarOpen(false) }}><NavLabel icon="traffic" label="流量监控" /></button>
               <button type="button" className={activeView === 'dhcp' || activeView === 'routes' ? 'submenu-item active' : 'submenu-item'} onClick={() => { setActiveView('dhcp'); setSelectedTerminalID(null); setSidebarOpen(false) }}><NavLabel icon="network" label="网络服务" /></button>
               <button type="button" className={activeView === 'resource' || activeView === 'load' ? 'submenu-item active' : 'submenu-item'} onClick={() => { setActiveView('resource'); setSelectedTerminalID(null); setSidebarOpen(false) }}><NavLabel icon="runtime" label="系统运行" /></button>
             </div>) : hostActive ? (<div className="submenu" id="host-settings-menu">
@@ -1468,17 +1394,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
                 }}
               >
                 <NavLabel icon="shield" label="访问控制" />
-              </button>
-              <button
-                type="button"
-                className={activeView === 'recognition' ? 'submenu-item active' : 'submenu-item'}
-                onClick={() => {
-                  setActiveView('recognition')
-                  setSelectedTerminalID(null)
-                  setSidebarOpen(false)
-                }}
-              >
-                <NavLabel icon="shield" label="识别设置" />
               </button>
             </div>) : (<div className="submenu" id="panel-settings-menu">
               {settingsSections.map((section) => (
@@ -1520,8 +1435,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
               <MonitorPageTabs {...monitorTabs} />
             ) : activeView === 'settings' ? (
               <h2 className="page-section-title">{settingsSectionLabel}</h2>
-            ) : activeView === 'recognition' ? (
-              <h2 className="page-section-title">识别设置</h2>
             ) : (
               <div>
                 <h2>{detailMode ? '终端详情' : viewTitle(activeView)}</h2>
@@ -1621,7 +1534,7 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
 
         {activeView === 'overview' && dashboard ? (
           <OverviewPage dashboard={dashboard} loadSamples={loadSamples} trafficSamples={trafficSamples} deviceName={currentDevice?.name} deviceAddress={settings?.devices.find((device) => device.id === selectedDeviceID)?.host} onQuickLink={(target) => {
-            setActiveView(target === 'traffic' ? (protocolAnalysisEnabled ? 'protocols' : 'policies') : target as ActiveView)
+            setActiveView(target === 'traffic' ? 'policies' : target as ActiveView)
             if (target === 'terminals') setTerminalFamily('all')
             if (target === 'interfaces') setInterfaceCategory('physical')
             if (target === 'settings') setSettingsSection('connection')
@@ -1636,7 +1549,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
 
         {activeView === 'load' && dashboard ? <LoadPage samples={loadSamples} window={loadWindow} onWindowChange={setLoadWindow} /> : null}
         {activeView === 'resource' && dashboard ? <ResourcePage overview={dashboard.overview} /> : null}
-        {activeView === 'protocols' && protocolAnalysisEnabled && dashboard ? <ProtocolPage protocols={dashboard.protocols ?? []} deviceID={selectedDeviceID} /> : null}
         {activeView === 'policies' && dashboard ? <PolicyPage policies={dashboard.policies ?? []} /> : null}
         {activeView === 'containers' ? (
           <Suspense fallback={<p>正在加载容器管理…</p>}>
@@ -1660,11 +1572,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
         ) : null}
         {activeView === 'dhcp' && dashboard ? <DHCPPage dhcp={dashboard.dhcp ?? { servers: [], pools: [] }} /> : null}
         {activeView === 'routes' && dashboard ? <RoutesPage routes={dashboard.routes ?? []} /> : null}
-        {activeView === 'recognition' && settings ? (
-          <section className="panel settings-panel">
-            <RecognitionSettingsForm settings={settings} devices={devices} selectedDeviceID={selectedDeviceID} saving={recognitionSaving} message={recognitionMessage} onSave={saveRecognitionSettings} />
-          </section>
-        ) : null}
         {activeView === 'settings' && dashboard ? (
 		  <SettingsPage
 		    settings={settings}
@@ -1733,7 +1640,6 @@ function PanelApp(props: { username: string; onAuthenticationChanged: () => void
           <TerminalDetailPage
             detail={terminalDetail}
             activeTab={terminalTab}
-            protocolAnalysisEnabled={protocolAnalysisEnabled}
             connectionFamily={connectionFamily}
             scope={detailScope}
             onBack={() => {
@@ -1979,11 +1885,6 @@ function AccountSettings(props: { username: string; onAuthenticationChanged: () 
 		<div className="account-logout-zone"><div><strong>退出登录</strong><p>仅退出当前浏览器，不会修改管理员账号和密码。</p></div><button type="button" className="toolbar-button" onClick={async () => { await postJSON('/api/auth/logout'); props.onAuthenticationChanged() }}>退出登录</button></div>
 	</section>
 }
-
-function SettingItem(props: { label: string; value: string; wide?: boolean }) {
-  return <div className={props.wide ? 'setting-item wide' : 'setting-item'}><span>{props.label}</span><strong>{props.value}</strong></div>
-}
-
 
 function RouterOSCleanupCard(props: { cleanup: RouterOSCleanupResponse; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
@@ -2791,43 +2692,6 @@ function CollectionSettingsForm(props: { settings: SettingsResponse; saving: boo
   </form>
 }
 
-function RecognitionSettingsForm(props: { settings: SettingsResponse; devices: DeviceStatus[]; selectedDeviceID: string; saving: boolean; message: string | null; onSave: (draft: RecognitionDraft) => Promise<void> }) {
-  const selectedID = props.selectedDeviceID || props.settings.devices.find((device) => !device.archived)?.id || ''
-  const [draft, setDraft] = useState<RecognitionDraft | null>(() => recognitionDraftFromSettings(props.settings, selectedID))
-  useEffect(() => setDraft(recognitionDraftFromSettings(props.settings, selectedID)), [props.settings, selectedID])
-  if (!draft) {
-    return <div className="settings-form recognition-settings-form"><p className="settings-field-hint wide">当前没有选中的 RouterOS 设备；添加设备后可在这里为每台设备单独配置识别设置。</p></div>
-  }
-  const deviceStatus = props.devices.find((item) => item.id === draft.id)
-  return <form className="settings-form recognition-settings-form" onSubmit={(event) => { event.preventDefault(); void props.onSave(draft) }}>
-    <fieldset className="settings-fieldset wide">
-      <legend>流量分析 · {draft.name}</legend>
-      <label className="checkbox-label"><input type="checkbox" checked={draft.protocolAnalysis} onChange={(event) => setDraft((current) => current && ({ ...current, protocolAnalysis: event.target.checked }))} /><span>启用协议分析</span></label>
-      <p className="settings-field-hint wide">关闭后保留原始连接采集，但不进行实时应用归因、协议聚合和协议页面统计。</p>
-    </fieldset>
-    <fieldset className="settings-fieldset wide">
-      <legend>MosDNS 应用归因 · {draft.name}</legend>
-      <p className="settings-field-hint wide">MosDNS 仅提供流量统计中的应用归因证据，不改变目标库与访问规则。</p>
-      <label className="checkbox-label"><input type="checkbox" checked={draft.mosdns.enabled} onChange={(event) => setDraft((current) => current && ({ ...current, mosdns: { ...current.mosdns, enabled: event.target.checked } }))} /><span>启用 MosDNS 解析日志同步</span></label>
-      <label><span>MosDNS 地址</span><input className="settings-input" type="text" inputMode="decimal" autoComplete="off" disabled={!draft.mosdns.enabled} required={draft.mosdns.enabled} value={draft.mosdns.baseUrl} onChange={(event) => setDraft((current) => current && ({ ...current, mosdns: { ...current.mosdns, baseUrl: event.target.value } }))} placeholder="10.0.0.3" /></label>
-      <label><span>同步周期</span><span className="number-input"><input className="settings-input" type="number" min={1} disabled={!draft.mosdns.enabled} required value={draft.mosdns.syncIntervalMinutes} onChange={(event) => setDraft((current) => current && ({ ...current, mosdns: { ...current.mosdns, syncIntervalMinutes: Number(event.target.value) } }))} /><small>分钟</small></span></label>
-      <label><span>实时证据窗口</span><span className="number-input"><input className="settings-input" type="number" min={1} disabled={!draft.mosdns.enabled} required value={draft.mosdns.matchWindowMinutes} onChange={(event) => setDraft((current) => current && ({ ...current, mosdns: { ...current.mosdns, matchWindowMinutes: Number(event.target.value) } }))} /><small>分钟</small></span></label>
-      {draft.mosdns.enabled && deviceStatus?.mosdns ? (
-        <div className="settings-grid connection-runtime-grid">
-          <SettingItem label="最近导入" value={`${deviceStatus.mosdns.lastImported} 条`} />
-          <SettingItem label="最近去重" value={`${deviceStatus.mosdns.lastDuplicates} 条`} />
-          <SettingItem label="长期 IP 特征" value={`${deviceStatus.mosdns.learnedFeatureCount} 条`} />
-          <SettingItem label="最近学习" value={deviceStatus.mosdns.learnedFeatureLastSeen ? formatDateTime(deviceStatus.mosdns.learnedFeatureLastSeen) : '-'} />
-          <SettingItem label="当前水位" value={deviceStatus.mosdns.watermark ? formatDateTime(deviceStatus.mosdns.watermark) : '-'} />
-          <SettingItem label="运行状态" value={deviceStatus.mosdns.lastError ? `异常：${deviceStatus.mosdns.lastError}` : '已启用'} wide />
-        </div>
-      ) : null}
-    </fieldset>
-    <div className="settings-actions wide"><button type="submit" className="primary-button" disabled={props.saving}>{props.saving ? '保存中...' : '保存并重启识别服务'}</button></div>
-    {props.message ? <div className="settings-message wide" role="status">{props.message}</div> : null}
-  </form>
-}
-
 function OverviewRangePills(props: { value: string; onChange: (value: string) => void }) {
   return <span className="range-pills topbar-range-pills" aria-label="首页时间范围">{['5m', '1h', '6h', '24h'].map((value) => <button key={value} type="button" className={props.value === value ? 'pill range-pill active' : 'pill range-pill'} onClick={() => props.onChange(value)}>{value === '5m' ? '5min' : value}</button>)}</span>
 }
@@ -2991,7 +2855,6 @@ function OverviewPage(props: { dashboard: DashboardResponse; loadSamples: LoadSa
     { key: 'target-library', label: '目标库', icon: 'network' },
     { key: 'traffic', label: '流量监控', icon: 'traffic' },
     { key: 'access-control', label: '访问控制', icon: 'shield' },
-    { key: 'recognition', label: '识别设置', icon: 'shield' },
     { key: 'dhcp', label: '网络服务', icon: 'network' },
     { key: 'resource', label: '系统运行', icon: 'runtime' },
     { key: 'settings', label: '面板设置', icon: 'settings' },
@@ -3409,27 +3272,6 @@ function MetricHistory(props: { title: string; samples: LoadSample[]; value: (sa
   return <section className="panel metric-history"><div className="panel-head"><h3>{props.title}</h3><span>当前 {values.length ? props.format(values[values.length - 1]) : '-'} · 最大 {props.format(Math.max(0, ...values))}</span></div>{values.length ? <><svg viewBox={`0 0 ${width} ${height}`}><line x1="18" x2={width - 18} y1={height - 24} y2={height - 24} className="grid-line" /><polyline points={points} className="metric-line" /></svg><div className="chart-time"><span>{formatShortTime(props.samples[0].timestamp)}</span><span>{formatShortTime(props.samples[props.samples.length - 1].timestamp)}</span></div></> : <div className="empty-chart">等待历史采样</div>}</section>
 }
 
-function ProtocolPage(props: { protocols: ProtocolStat[]; deviceID: string }) {
-  const [history, setHistory] = useState<ProtocolHistorySample[]>([])
-  useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      const response = await fetch(scopedURL('/api/protocols?window=30m', props.deviceID))
-      if (!response.ok) return
-      const payload = (await response.json()) as ProtocolResponse
-      if (!cancelled) setHistory(payload.history ?? [])
-    }
-    load().catch(() => undefined)
-    const timer = window.setInterval(() => load().catch(() => undefined), 30000)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [props.deviceID])
-  const totalBytes = props.protocols.reduce((sum, item) => sum + item.uploadBytes + item.downloadBytes, 0)
-  const historyBytes = new Map<string, number>()
-  history.forEach((sample) => historyBytes.set(sample.name, (historyBytes.get(sample.name) ?? 0) + (sample.uploadBps + sample.downloadBps) * 60 / 8))
-  const historyTotal = Array.from(historyBytes.values()).reduce((sum, value) => sum + value, 0)
-  return <section className="panel compact-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>应用分类</th><th>传输协议</th><th>连接数</th><th>当前上行</th><th>当前下行</th><th>活动连接累计</th><th>当前占比</th><th>近30分钟占比</th><th>识别方式</th></tr></thead><tbody>{props.protocols.length ? props.protocols.map((item) => { const bytes = item.uploadBytes + item.downloadBytes; const recent = historyBytes.get(item.name) ?? 0; return <tr key={`${item.applicationId || `service:${item.service || item.name}`}-${item.kind}`}><td>{item.name}</td><td>{item.kind}</td><td>{item.connections}</td><td>{formatBits(item.uploadBps)}</td><td>{formatBits(item.downloadBps)}</td><td>{formatBytes(bytes)}</td><td>{totalBytes ? `${(bytes / totalBytes * 100).toFixed(1)}%` : '-'}</td><td>{historyTotal ? `${(recent / historyTotal * 100).toFixed(1)}%` : '-'}</td><td>{item.source === 'mosdns' ? 'MosDNS + 预设匹配' : item.source === 'mosdns-learned' ? '特征推断' : item.source === 'mixed' ? 'DNS + 端口混合' : item.estimated ? '端口估算' : 'RouterOS 原生'}</td></tr> }) : <tr><td colSpan={9} className="empty-row">当前没有可统计的活动连接</td></tr>}</tbody></table></div></section>
-}
-
 function PolicyPage(props: { policies: PolicyStat[] }) {
   return <section className="panel compact-panel"><div className="data-toolbar"><strong>现有 RouterOS 策略计数器</strong><span className="result-count">只读展示，不创建或修改规则</span><span className="toolbar-spacer" /><span>共 {props.policies.length} 条</span></div><div className="table-scroll"><table className="data-table"><thead><tr><th>来源</th><th>名称</th><th>目标 / 动作</th><th>标记</th><th>当前速率</th><th>累计流量</th><th>包数</th><th>状态</th></tr></thead><tbody>{props.policies.length ? props.policies.map((item, index) => <tr key={`${item.kind}-${item.name}-${index}`}><td>{item.kind}</td><td>{item.name}</td><td>{item.target || '-'}</td><td>{item.mark || '-'}</td><td>{item.rate || '-'}</td><td>{formatBytes(item.bytes)}</td><td>{item.packets}</td><td>{item.disabled ? '已禁用' : '生效中'}</td></tr>) : <tr><td colSpan={8} className="empty-row">当前 RouterOS 没有可展示的队列、队列树或带计数/标记的 mangle 策略</td></tr>}</tbody></table></div></section>
 }
@@ -3709,8 +3551,8 @@ function SortHeader(props: { label: string; sortKey: TerminalSortKey; activeKey:
   return <th><button type="button" className="sort-button" onClick={() => props.onSort(props.sortKey)}>{props.label}<span>{props.activeKey === props.sortKey ? (props.direction === 'asc' ? '↑' : '↓') : '↕'}</span></button></th>
 }
 
-type ConnectionFilterKey = 'family' | 'application' | 'protocol' | 'sourceAddress' | 'sourcePort' | 'destination' | 'routeTable' | 'gateway' | 'egress' | 'status'
-type ConnectionSortKey = 'family' | 'application' | 'protocol' | 'sourceAddress' | 'sourcePort' | 'destination' | 'destinationPort' | 'upload' | 'download' | 'uploadBytes' | 'downloadBytes' | 'routeTable' | 'gateway' | 'egress' | 'status'
+type ConnectionFilterKey = 'family' | 'protocol' | 'sourceAddress' | 'sourcePort' | 'destination' | 'routeTable' | 'gateway' | 'egress' | 'status'
+type ConnectionSortKey = 'family' | 'protocol' | 'sourceAddress' | 'sourcePort' | 'destination' | 'destinationPort' | 'upload' | 'download' | 'uploadBytes' | 'downloadBytes' | 'routeTable' | 'gateway' | 'egress' | 'status'
 
 const unavailableRouteValue = '无法判断'
 
@@ -3759,7 +3601,6 @@ function compareConnection(left: TerminalConnection, right: TerminalConnection, 
   const text = (a: string, b: string) => a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' })
   switch (key) {
     case 'family': return text(left.family, right.family)
-    case 'application': return text(left.application, right.application)
     case 'protocol': return text(left.protocol, right.protocol)
     case 'sourceAddress': return text(left.sourceAddress, right.sourceAddress)
     case 'sourcePort': return text(left.sourcePort, right.sourcePort)
@@ -3783,7 +3624,6 @@ function useConnectionTableState(props: {
   onFamilyChange: (value: ConnectionFamily) => void
   showStatus: boolean
 }) {
-  const [applicationQuery, setApplicationQuery] = useState('')
   const [protocolFilter, setProtocolFilter] = useState('all')
   const [sourceAddressQuery, setSourceAddressQuery] = useState('')
   const [sourcePortQuery, setSourcePortQuery] = useState('')
@@ -3802,7 +3642,6 @@ function useConnectionTableState(props: {
   const familyConnections = selectedFamily === 'all' ? scopedConnectionRows : scopedConnectionRows.filter((item) => item.family === selectedFamily)
   const ipv4Connections = scopedConnectionRows.filter((item) => item.family === 'ipv4')
   const ipv6Connections = scopedConnectionRows.filter((item) => item.family === 'ipv6')
-  const applications = Array.from(new Set(familyConnections.map((item) => item.application).filter(Boolean))).sort()
   const protocols = Array.from(new Set(familyConnections.map((item) => item.protocol))).sort()
   const routeTables = Array.from(new Set(familyConnections.map(connectionRouteTable))).sort()
   const gateways = Array.from(new Set(familyConnections.flatMap((item) => item.routeGateways?.length ? item.routeGateways : [unavailableRouteValue]))).sort()
@@ -3814,7 +3653,6 @@ function useConnectionTableState(props: {
       (gatewayFilter === 'all' || (gatewayFilter === unavailableRouteValue ? !connection.routeGateways?.length : connection.routeGateways?.includes(gatewayFilter))) &&
       (egressFilter === 'all' || (egressFilter === '-' ? !connection.egressInterfaces?.length : connection.egressInterfaces?.includes(egressFilter))) &&
       (!props.showStatus || statusFilter === 'all' || connection.status === statusFilter) &&
-      (!applicationQuery || connection.application === applicationQuery) &&
       connection.sourceAddress.toLowerCase().includes(sourceAddressQuery.trim().toLowerCase()) &&
       connection.sourcePort.toLowerCase().includes(sourcePortQuery.trim().toLowerCase()) &&
       [connection.destinationAddress, connection.destinationPort].join(' ').toLowerCase().includes(destinationQuery.trim().toLowerCase())
@@ -3825,7 +3663,6 @@ function useConnectionTableState(props: {
   }) : filteredConnections
   const filterActive: Record<ConnectionFilterKey, boolean> = {
     family: props.scope === 'all' && props.family !== 'all',
-    application: Boolean(applicationQuery),
     protocol: protocolFilter !== 'all',
     sourceAddress: Boolean(sourceAddressQuery),
     sourcePort: Boolean(sourcePortQuery),
@@ -3859,12 +3696,12 @@ function useConnectionTableState(props: {
     setActiveConnectionFilter(null)
   }
   return {
-    activeConnectionFilter, activeSort: connectionSortKey, applications, changeConnectionSort, chooseConnectionFilter,
+    activeConnectionFilter, activeSort: connectionSortKey, changeConnectionSort, chooseConnectionFilter,
     egresses, familyFilterable: props.scope === 'all', filterActive, filterPanelLeft, filterPanelTop, gateways,
     ipv4Connections, ipv6Connections, onFamilyChange: props.onFamilyChange, openConnectionFilter, protocols, routeTables, scopedConnectionRows, selectedFamily,
-    setActiveConnectionFilter, setApplicationQuery, setDestinationQuery, setEgressFilter, setGatewayFilter,
+    setActiveConnectionFilter, setDestinationQuery, setEgressFilter, setGatewayFilter,
     setProtocolFilter, setRouteTableFilter, setSourceAddressQuery, setSourcePortQuery, setStatusFilter,
-    sortDirection: connectionSortDirection, sourceAddressQuery, sourcePortQuery, applicationQuery, destinationQuery, gatewayFilter,
+    sortDirection: connectionSortDirection, sourceAddressQuery, sourcePortQuery, destinationQuery, gatewayFilter,
     egressFilter, protocolFilter, routeTableFilter, statusFilter, statuses, visibleConnections,
   }
 }
@@ -3876,7 +3713,6 @@ function ConnectionTable(props: { state: ConnectionTableState; showStatus: boole
   const filterPanel = state.activeConnectionFilter ? <div id="connection-filter-panel" className="connection-filter-panel" role="dialog" aria-label="连接筛选" style={{ left: state.filterPanelLeft, top: state.filterPanelTop }}>
     <div className="connection-filter-panel-head"><strong>筛选连接</strong><button type="button" className="link-button" onClick={() => state.setActiveConnectionFilter(null)}>关闭</button></div>
     {state.activeConnectionFilter === 'family' ? <ConnectionFilterOptions value={state.selectedFamily} options={[{ value: 'all', label: `全部 (${state.scopedConnectionRows.length})` }, { value: 'ipv4', label: `IPv4 (${state.ipv4Connections.length})` }, { value: 'ipv6', label: `IPv6 (${state.ipv6Connections.length})` }]} onChange={(value) => state.chooseConnectionFilter(() => state.onFamilyChange(value as ConnectionFamily))} /> : null}
-    {state.activeConnectionFilter === 'application' ? <ConnectionFilterOptions value={state.applicationQuery} options={[{ value: '', label: '全部应用' }, ...state.applications.map((application) => ({ value: application, label: application }))]} onChange={(value) => state.chooseConnectionFilter(() => state.setApplicationQuery(value))} /> : null}
     {state.activeConnectionFilter === 'protocol' ? <ConnectionFilterOptions value={state.protocolFilter} options={[{ value: 'all', label: '全部协议' }, ...state.protocols.map((protocol) => ({ value: protocol, label: protocol }))]} onChange={(value) => state.chooseConnectionFilter(() => state.setProtocolFilter(value))} /> : null}
     {state.activeConnectionFilter === 'sourceAddress' ? <><ConnectionFilterOptions value={state.sourceAddressQuery ? 'filtered' : 'all'} options={[{ value: 'all', label: '全部来源 IP' }]} onChange={() => state.chooseConnectionFilter(() => state.setSourceAddressQuery(''))} /><input value={state.sourceAddressQuery} onChange={(event) => state.setSourceAddressQuery(event.target.value)} placeholder="来源 IP" aria-label="来源 IP 筛选" /></> : null}
     {state.activeConnectionFilter === 'sourcePort' ? <><ConnectionFilterOptions value={state.sourcePortQuery ? 'filtered' : 'all'} options={[{ value: 'all', label: '全部来源端口' }]} onChange={() => state.chooseConnectionFilter(() => state.setSourcePortQuery(''))} /><input value={state.sourcePortQuery} onChange={(event) => state.setSourcePortQuery(event.target.value)} placeholder="来源端口" aria-label="来源端口筛选" /></> : null}
@@ -3886,12 +3722,11 @@ function ConnectionTable(props: { state: ConnectionTableState; showStatus: boole
     {state.activeConnectionFilter === 'egress' ? <ConnectionFilterOptions value={state.egressFilter} options={[{ value: 'all', label: '全部出接口' }, ...state.egresses.map((egress) => ({ value: egress, label: egress }))]} onChange={(value) => state.chooseConnectionFilter(() => state.setEgressFilter(value))} /> : null}
     {state.activeConnectionFilter === 'status' ? <select className="select-control connection-filter-select" value={state.statusFilter} onChange={(event) => state.setStatusFilter(event.target.value)} aria-label="连接状态筛选"><option value="all">全部状态</option>{state.statuses.map((status) => <option key={status} value={status}>{status}</option>)}</select> : null}
   </div> : null
-  const columnCount = 14 + Number(props.showStatus)
+  const columnCount = 13 + Number(props.showStatus)
   return <div className="connection-table-shell" onKeyDown={(event) => { if (event.key === 'Escape') state.setActiveConnectionFilter(null) }}>
     {filterPanel}
     <div className="connection-table-viewport" role="region" aria-label="终端连接明细" tabIndex={0}><table className="data-table connection-table"><thead><tr>
       <ConnectionColumnHeader label="IP版本" sortKey="family" activeSort={state.activeSort} sortDirection={state.sortDirection} filterKey={state.familyFilterable ? 'family' : undefined} filterActive={state.filterActive.family} filterOpen={state.activeConnectionFilter === 'family'} onSort={state.changeConnectionSort} onOpenFilter={state.openConnectionFilter} />
-      <ConnectionColumnHeader label="应用" sortKey="application" activeSort={state.activeSort} sortDirection={state.sortDirection} filterKey="application" filterActive={state.filterActive.application} filterOpen={state.activeConnectionFilter === 'application'} onSort={state.changeConnectionSort} onOpenFilter={state.openConnectionFilter} />
       <ConnectionColumnHeader label="协议" sortKey="protocol" activeSort={state.activeSort} sortDirection={state.sortDirection} filterKey="protocol" filterActive={state.filterActive.protocol} filterOpen={state.activeConnectionFilter === 'protocol'} onSort={state.changeConnectionSort} onOpenFilter={state.openConnectionFilter} />
       <ConnectionColumnHeader label="来源 IP" sortKey="sourceAddress" activeSort={state.activeSort} sortDirection={state.sortDirection} filterKey="sourceAddress" filterActive={state.filterActive.sourceAddress} filterOpen={state.activeConnectionFilter === 'sourceAddress'} onSort={state.changeConnectionSort} onOpenFilter={state.openConnectionFilter} />
       <ConnectionColumnHeader label="来源端口" sortKey="sourcePort" activeSort={state.activeSort} sortDirection={state.sortDirection} filterKey="sourcePort" filterActive={state.filterActive.sourcePort} filterOpen={state.activeConnectionFilter === 'sourcePort'} onSort={state.changeConnectionSort} onOpenFilter={state.openConnectionFilter} />
@@ -3908,7 +3743,7 @@ function ConnectionTable(props: { state: ConnectionTableState; showStatus: boole
     </tr></thead><tbody>{state.visibleConnections.length ? state.visibleConnections.map((connection) => (
       <tr key={connection.key}>
         <td><span className={`ip-family-badge ${connection.family}`}>{connection.family === 'ipv4' ? 'IPv4' : 'IPv6'}</span></td>
-        <td title={connection.matchedDomain || undefined}>{connection.application || connection.service || '-'}{connection.matchedDomain ? <small className="connection-domain">{connection.matchedDomain}</small> : null}</td><td>{connection.protocol}</td><td>{connection.sourceAddress || '-'}</td><td>{connection.sourcePort || '-'}</td>
+        <td>{connection.protocol}</td><td>{connection.sourceAddress || '-'}</td><td>{connection.sourcePort || '-'}</td>
         <td>{connection.destinationAddress || '-'}</td><td>{connection.destinationPort || '-'}</td>
         <td>{formatBits(connection.uploadBps)}</td><td>{formatBits(connection.downloadBps)}</td>
         <td>{formatBytes(connection.uploadBytes)}</td><td>{formatBytes(connection.downloadBytes)}</td>
@@ -3921,21 +3756,19 @@ function ConnectionTable(props: { state: ConnectionTableState; showStatus: boole
 function TerminalDetailPage(props: {
   detail: TerminalDetail
   activeTab: TerminalTab
-  protocolAnalysisEnabled: boolean
   connectionFamily: ConnectionFamily
   scope: TerminalFamily
   onBack: () => void
   onTabChange: (value: TerminalTab) => void
   onConnectionFamilyChange: (value: ConnectionFamily) => void
 }) {
-  const activeTab = !props.protocolAnalysisEnabled && props.activeTab === 'flows' ? 'basic' : props.activeTab
+  const activeTab = props.activeTab
   const isRouterConntrack = props.detail.terminal.id === 'routeros:self'
   const scopedConnections = props.scope === 'all' ? props.detail.connections : props.detail.connections.filter((item) => item.family === props.scope)
   const scopedEgressInterfaces = Array.from(new Set(scopedConnections.flatMap((item) => item.egressInterfaces ?? []))).sort((left, right) => left.localeCompare(right, 'zh-CN', { numeric: true }))
   const repliedConnections = scopedConnections.filter((item) => item.seenReply).length
   const unrepliedConnections = scopedConnections.length - repliedConnections
   const summary = props.scope === 'all' ? props.detail.terminal : (props.detail.familySummaries?.[props.scope] ?? props.detail.terminal)
-  const visibleFlows = props.protocolAnalysisEnabled ? props.scope === 'all' ? props.detail.flowCategories : (props.detail.familyFlows?.[props.scope] ?? []) : []
   const connectionTable = useConnectionTableState({ connections: props.detail.connections, scope: props.scope, family: props.connectionFamily, onFamilyChange: props.onConnectionFamilyChange, showStatus: isRouterConntrack })
 
   return (
@@ -3963,10 +3796,9 @@ function TerminalDetailPage(props: {
         </div>
       </div>
 
-      <div className={`tab-row detail-tabs${props.scope === 'all' ? ' has-history' : ''}${props.protocolAnalysisEnabled ? '' : ' without-flows'}`}>
+      <div className={`tab-row detail-tabs without-flows${props.scope === 'all' ? ' has-history' : ''}`}>
         <TabButton label="基础信息" active={activeTab === 'basic'} onClick={() => props.onTabChange('basic')} />
         <TabButton label={isRouterConntrack ? '跟踪详情' : '连接详情'} active={activeTab === 'connections'} onClick={() => props.onTabChange('connections')} />
-        {props.protocolAnalysisEnabled ? <TabButton label="流量分布" active={activeTab === 'flows'} onClick={() => props.onTabChange('flows')} /> : null}
         {props.scope === 'all' ? <TabButton label="历史记录" active={activeTab === 'history'} onClick={() => props.onTabChange('history')} /> : null}
       </div>
 
@@ -3994,44 +3826,6 @@ function TerminalDetailPage(props: {
         ) : null}
 
         {activeTab === 'connections' ? <ConnectionTable state={connectionTable} showStatus={isRouterConntrack} emptyLabel={`当前筛选范围没有 ${connectionTable.selectedFamily === 'all' ? '活动' : connectionTable.selectedFamily.toUpperCase()} ${isRouterConntrack ? '跟踪条目' : '连接详情'}`} /> : null}
-
-        {activeTab === 'flows' && props.protocolAnalysisEnabled ? (
-          <div>
-            <p className="table-note">按当前活动连接的协议和端口估算，不等同于 DPI 应用识别。</p>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>应用</th>
-                    <th>上行速率</th>
-                    <th>累计上行及占比</th>
-                    <th>下行速率</th>
-                    <th>累计下行及占比</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleFlows.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="empty-row">
-                        当前暂无足够连接用于估算流量分布
-                      </td>
-                    </tr>
-                  ) : (
-                    visibleFlows.map((flow) => (
-                      <tr key={flow.name}>
-                        <td>{flow.name}</td>
-                        <td>{formatBits(flow.currentUploadBps)}</td>
-                        <td>{formatBytes(flow.totalUploadBytes)} / {flow.uploadPercent.toFixed(2)}%</td>
-                        <td>{formatBits(flow.currentDownloadBps)}</td>
-                        <td>{formatBytes(flow.totalDownloadBytes)} / {flow.downloadPercent.toFixed(2)}%</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : null}
 
         {activeTab === 'history' ? (
           <div>

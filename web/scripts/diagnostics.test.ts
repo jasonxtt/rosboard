@@ -9,7 +9,7 @@ test('diagnostics parser keeps finding status and overall impact separate', () =
     deviceId: 'router-a',
     overall: 'healthy',
     findings: [
-      { id: 'mosdns', group: 'recognition', status: 'error', title: 'MosDNS', summary: 'failed', affectsOverall: false, evidence: { lastError: 'timeout' } },
+      { id: 'policy.state', group: 'policy', status: 'error', title: '策略路由状态', summary: 'failed', affectsOverall: false, evidence: { lastError: 'timeout' } },
       { id: 'disabled', group: 'update', status: 'disabled', title: 'Update', summary: 'off', affectsOverall: true },
     ],
   })

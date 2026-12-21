@@ -1,6 +1,6 @@
-/* Settings + recognition feature styles (Aurora tokens only — §2/§12).
+/* Settings feature styles (Aurora tokens only — §2/§12).
    Imported once via features/settings/index.ts. Page-level layout lives in
-   pages/settings.css and pages/recognition.css. */
+   pages/settings.css. */
 
 /* ---------- shared utilities ---------- */
 
@@ -829,93 +829,11 @@
   gap: var(--space-4);
 }
 
-/* ---------- recognition ---------- */
-
-.recognition-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.recognition-section {
-  border: 1px solid var(--stroke);
-  border-radius: var(--r-md);
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.recognition-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.recognition-toggle-row p {
-  margin-top: 2px;
-}
-
-.recognition-stats {
-  border-top: 1px solid var(--stroke);
-  padding-top: var(--space-3);
-}
-
-.recognition-stats-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
-}
-
-.recognition-stats-head h4 {
-  font-size: var(--text-md);
-}
-
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-
-.stat-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.stat-item span {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-}
-
-.stat-item b {
-  font-size: var(--text-md);
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-  word-break: break-all;
-}
-
-.stat-item-wide {
-  grid-column: 1 / -1;
-}
-
-.stat-danger {
-  color: var(--err);
-}
-
 /* ---------- responsive (§11) ---------- */
 
 @media (max-width: 1199px) {
   .form-grid-four,
   .form-grid-three {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .stat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -961,8 +879,7 @@
   }
 
   .full-reset-zone,
-  .logout-row,
-  .recognition-toggle-row {
+  .logout-row {
     align-items: flex-start;
   }
 

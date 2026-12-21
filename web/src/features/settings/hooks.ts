@@ -1,5 +1,5 @@
 /**
- * Feature-local hooks for the settings/recognition pages
+ * Feature-local hooks for the settings page
  * (.trellis/spec/frontend/hook-guidelines.md): explicit loading/error state,
  * cancellation on unmount, and the shared "save → panel restart → reload"
  * flow every restarting mutation must follow (UX standard §9.4).
@@ -74,7 +74,7 @@ export type RestartingActionState = {
 }
 
 /**
- * Shared restart gate for device/collection/recognition mutations (§9.4:
+ * Shared restart gate for device/collection mutations (§9.4:
  * hot-reload settles in place; fallback restart shows 等待面板重启并自动恢复).
  */
 export function useRestartingAction(): RestartingActionState {

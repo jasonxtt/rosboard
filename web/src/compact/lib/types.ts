@@ -182,9 +182,6 @@ export type Terminal = {
 }
 
 export type CapabilityNote = { area: string; item: string; status: string; details: string }
-export type ProtocolStat = { name: string; applicationId?: string; service?: string; kind: string; connections: number; uploadBps: number; downloadBps: number; uploadBytes: number; downloadBytes: number; estimated: boolean; source?: string }
-export type ProtocolHistorySample = { timestamp: string; name: string; kind: string; connections: number; uploadBps: number; downloadBps: number }
-export type ProtocolResponse = { protocols: ProtocolStat[]; history: ProtocolHistorySample[]; enabled?: boolean }
 export type PolicyStat = { kind: string; name: string; target: string; mark: string; rate: string; bytes: number; packets: number; disabled: boolean }
 export type RouteStat = { id: string; kind: string; family: string; destination: string; gateway: string; table: string; action: string; source: string; distance: number; active: boolean; disabled: boolean; prefSrc: string; scope: string; targetScope: string; immediateGateway: string; protocol: string; comment: string; currentMatches: number }
 export type DHCPServerStat = { name: string; interface: string; addressPool: string; leaseTime: string; disabled: boolean; invalid: boolean }
@@ -192,27 +189,10 @@ export type DHCPPoolStat = { name: string; ranges: string; total: number; used: 
 export type DHCPLeaseStat = { id: string; address: string; macAddress: string; hostName: string; comment: string; server: string; status: string; expiresAfter: number; lastSeen: number; dynamic: boolean; blocked: boolean; disabled: boolean }
 export type DHCPStat = { servers: DHCPServerStat[]; pools: DHCPPoolStat[]; leases: DHCPLeaseStat[] }
 
-export type MosDNSStatus = {
-  enabled: boolean
-  baseUrl: string
-  syncIntervalMinutes: number
-  matchWindowMinutes: number
-  lastAttempt?: string
-  lastSuccess?: string
-  lastImported: number
-  lastDuplicates: number
-  lastSkipped: number
-  watermark?: string
-  learnedFeatureCount: number
-  learnedFeatureLastSeen?: string
-  lastError?: string
-}
-export type DeviceStatus = { id: string; name: string; enabled: boolean; archived: boolean; healthy: boolean; error?: string; routerName: string; version: string; updatedAt: string; mosdns?: MosDNSStatus }
+export type DeviceStatus = { id: string; name: string; enabled: boolean; archived: boolean; healthy: boolean; error?: string; routerName: string; version: string; updatedAt: string }
 export type SettingsDevice = {
   id: string; name: string; enabled: boolean; archived: boolean; scheme: 'http' | 'https'; host: string; port: number
   username: string; passwordSet: boolean; cleanupAvailable: boolean; trafficInterfaces: string[]; trafficScope?: TrafficScopeConfig; terminalCidrs: string[]; terminalScope?: TerminalScopeConfig
-  protocolAnalysis: boolean
-  mosdns?: { enabled: boolean; baseUrl: string; syncIntervalMinutes: number; matchWindowMinutes: number }
 }
 export type DeviceAccountStatus = {
   username: string
@@ -255,7 +235,6 @@ export type DashboardResponse = {
   terminalScope: TerminalScope
   trafficScope: TrafficScope
   capabilities: CapabilityNote[]
-  protocols: ProtocolStat[]
   policies: PolicyStat[]
   routes: RouteStat[]
   dhcp: DHCPStat
@@ -331,11 +310,6 @@ export type AlertEvent = { id: string; level: 'warning' | 'error'; source: strin
 export type TerminalConnection = {
   key: string
   family: string
-  applicationId?: string
-  application: string
-  service?: string
-  matchedDomain?: string
-  applicationSource?: string
   protocol: string
   line: string
   sourceAddress: string
@@ -363,18 +337,6 @@ export type TerminalConnection = {
   egressInterfaces: string[]
   routeMatchBasis: string
   routeAttribution: string
-  estimated: boolean
-}
-
-export type TerminalFlowCategory = {
-  name: string
-  currentUploadBps: number
-  currentDownloadBps: number
-  totalUploadBytes: number
-  totalDownloadBytes: number
-  uploadPercent: number
-  downloadPercent: number
-  estimated: boolean
 }
 
 export type TerminalHistoryEntry = { timestamp: string; onlineSeconds: number; totalUploadBytes: number; totalDownloadBytes: number }
@@ -384,15 +346,13 @@ export type TerminalDetail = {
   terminal: Terminal
   ratesUpdatedAt: string
   connections: TerminalConnection[]
-  flowCategories: TerminalFlowCategory[]
   history: TerminalHistoryEntry[]
   capabilities: TerminalCapability[]
   familySummaries: Record<'ipv4' | 'ipv6', Terminal>
-  familyFlows: Record<'ipv4' | 'ipv6', TerminalFlowCategory[]>
 }
 
-export type ActiveView = 'containers' | 'fleet' | 'overview' | 'interfaces' | 'terminals' | 'load' | 'resource' | 'protocols' | 'policies' | 'dhcp' | 'routes' | 'settings' | 'target-library' | 'policy-routing' | 'access-control' | 'recognition'
-export type TerminalTab = 'basic' | 'connections' | 'flows' | 'history'
+export type ActiveView = 'containers' | 'fleet' | 'overview' | 'interfaces' | 'terminals' | 'load' | 'resource' | 'policies' | 'dhcp' | 'routes' | 'settings' | 'target-library' | 'policy-routing' | 'access-control'
+export type TerminalTab = 'basic' | 'connections' | 'history'
 export type ConnectionFamily = 'all' | 'ipv4' | 'ipv6'
 export type TerminalFamily = 'all' | 'ipv4' | 'ipv6'
 export type TerminalSortKey = 'address' | 'connections' | 'upload' | 'download' | 'totalUpload' | 'totalDownload' | 'online' | 'device'

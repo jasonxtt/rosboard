@@ -1,7 +1,7 @@
 /**
- * Settings feature API layer. Every endpoint used by the settings and
- * recognition pages lives here; payloads arrive as `unknown` and are parsed
- * with the shared guards (.trellis/spec/frontend/type-safety.md).
+ * Settings feature API layer. Every endpoint used by the settings page lives
+ * here; payloads arrive as `unknown` and are parsed with the shared guards
+ * (.trellis/spec/frontend/type-safety.md).
  *
  * Contract gotchas (backend truth: internal/api/server.go, verification.go,
  * provisioning.go):
@@ -9,7 +9,7 @@
  *   keys (`include_interfaces`, `include_cidrs`, …).
  * - Verification/preview *results* use the camelCase model shapes
  *   (`interfaces`, `prefixes`, `overridesApplied`, …).
- * - Device/collection/recognition mutations answer `{ restarting: boolean }`;
+ * - Device/collection mutations answer `{ restarting: boolean }`;
  *   when true the panel restarts and the page must poll /api/health.
  */
 
@@ -124,13 +124,6 @@ export type TerminalScopePreview = {
 
 /* ---------- settings response ---------- */
 
-export type SettingsDeviceMosDNS = {
-  enabled: boolean
-  baseUrl: string
-  syncIntervalMinutes: number
-  matchWindowMinutes: number
-}
-
 export type SettingsDevice = {
   id: string
   name: string
@@ -147,8 +140,6 @@ export type SettingsDevice = {
   trafficScope: TrafficScopeConfig
   terminalCidrs: string[]
   terminalScope: TerminalScopeConfig
-  protocolAnalysis: boolean
-  mosdns: SettingsDeviceMosDNS
 }
 
 export type CollectionSettings = {
@@ -203,7 +194,7 @@ export type ProvisioningSession = {
   connection: { scheme: 'http' | 'https'; host: string; port: number }
 }
 
-/* ---------- account / cleanup / recognition ---------- */
+/* ---------- account / cleanup ---------- */
 
 export type DeviceAccountStatus = {
   username: string
@@ -220,27 +211,6 @@ export type RouterOSCleanup = {
   username: string
   groupName: string
   script: string
-}
-
-export type MosDNSStatus = {
-  enabled: boolean
-  baseUrl: string
-  syncIntervalMinutes: number
-  matchWindowMinutes: number
-  lastAttempt?: string
-  lastSuccess?: string
-  lastImported: number
-  lastDuplicates: number
-  lastSkipped: number
-  watermark?: string
-  learnedFeatureCount: number
-  learnedFeatureLastSeen?: string
-  lastError?: string
-}
-
-export type RecognitionStatus = {
-  protocolAnalysis: boolean
-  mosdns: MosDNSStatus
 }
 
 export type MutationResult = { restarting: boolean }
@@ -319,7 +289,6 @@ function parseTerminalScopePreview(value: unknown): TerminalScopePreview {
 
 export function parseSettingsDevice(value: unknown): SettingsDevice {
   const o = safeObject(value)
-  const mosdns = safeObject(o.mosdns)
   const enabled = safeBoolean(o.enabled)
   const monitoringEnabled = typeof o.monitoringEnabled === 'boolean' ? o.monitoringEnabled : enabled
   return {
@@ -338,13 +307,6 @@ export function parseSettingsDevice(value: unknown): SettingsDevice {
     trafficScope: parseTrafficScopeConfig(o.trafficScope),
     terminalCidrs: safeStringArray(o.terminalCidrs),
     terminalScope: parseTerminalScopeConfig(o.terminalScope),
-    protocolAnalysis: safeBoolean(o.protocolAnalysis),
-    mosdns: {
-      enabled: safeBoolean(mosdns.enabled),
-      baseUrl: safeString(mosdns.baseUrl),
-      syncIntervalMinutes: safeNumber(mosdns.syncIntervalMinutes),
-      matchWindowMinutes: safeNumber(mosdns.matchWindowMinutes),
-    },
   }
 }
 
@@ -440,33 +402,6 @@ export function parseRouterOSCleanup(value: unknown): RouterOSCleanup | null {
   }
 }
 
-export function parseMosDNSStatus(value: unknown): MosDNSStatus {
-  const o = safeObject(value)
-  return {
-    enabled: safeBoolean(o.enabled),
-    baseUrl: safeString(o.baseUrl),
-    syncIntervalMinutes: safeNumber(o.syncIntervalMinutes),
-    matchWindowMinutes: safeNumber(o.matchWindowMinutes),
-    lastAttempt: safeString(o.lastAttempt) || undefined,
-    lastSuccess: safeString(o.lastSuccess) || undefined,
-    lastImported: safeNumber(o.lastImported),
-    lastDuplicates: safeNumber(o.lastDuplicates),
-    lastSkipped: safeNumber(o.lastSkipped),
-    watermark: safeString(o.watermark) || undefined,
-    learnedFeatureCount: safeNumber(o.learnedFeatureCount),
-    learnedFeatureLastSeen: safeString(o.learnedFeatureLastSeen) || undefined,
-    lastError: safeString(o.lastError) || undefined,
-  }
-}
-
-export function parseRecognitionStatus(value: unknown): RecognitionStatus {
-  const o = safeObject(value)
-  return {
-    protocolAnalysis: safeBoolean(o.protocolAnalysis),
-    mosdns: parseMosDNSStatus(o.mosdns),
-  }
-}
-
 function parseMutationResult(value: unknown): MutationResult {
   return { restarting: safeBoolean(safeObject(value).restarting) }
 }
@@ -475,14 +410,6 @@ function parseMutationResult(value: unknown): MutationResult {
 
 export function fetchSettings(): Promise<SettingsResponse> {
   return apiGet('/api/settings', parseSettings)
-}
-
-export function fetchRecognition(deviceId: string): Promise<RecognitionStatus> {
-  return apiGet(`/api/recognition?deviceId=${encodeURIComponent(deviceId)}`, parseRecognitionStatus)
-}
-
-export function fetchMosDNS(deviceId: string): Promise<MosDNSStatus> {
-  return apiGet(`/api/mosdns?deviceId=${encodeURIComponent(deviceId)}`, parseMosDNSStatus)
 }
 
 export function fetchDeviceAccount(deviceId: string): Promise<DeviceAccountStatus> {
@@ -631,21 +558,6 @@ export function completeOnboardingSession(
 
 export function saveCollectionSettings(payload: CollectionSettings): Promise<MutationResult> {
   return apiPost('/api/settings/collection', payload, parseMutationResult)
-}
-
-export type RecognitionDevicePayload = {
-  id: string
-  protocolAnalysis: boolean
-  mosdns: {
-    enabled: boolean
-    baseUrl: string
-    syncIntervalMinutes: number
-    matchWindowMinutes: number
-  }
-}
-
-export function saveRecognitionSettings(devices: RecognitionDevicePayload[]): Promise<MutationResult> {
-  return apiPost('/api/settings/recognition', { devices }, parseMutationResult)
 }
 
 export function updateAccount(payload: { username: string; password: string; passwordConfirmation: string }): Promise<void> {

@@ -26,8 +26,8 @@ const (
 )
 
 // Runner reads existing cached/service/repository state for Quick. Quick never
-// calls a RouterOS or MosDNS endpoint and never starts a refresh or update
-// check; Deep opts into one separate, read-only RouterOS snapshot.
+// calls a RouterOS endpoint and never starts a refresh or update check; Deep
+// opts into one separate, read-only RouterOS snapshot.
 type Runner struct {
 	Config       config.Config
 	Device       config.DeviceConfig
@@ -58,7 +58,6 @@ func (r Runner) Quick(ctx context.Context) Report {
 
 	monitorFinding, snapshot, monitorAvailable := r.monitorFindings(nowUTC)
 	report.Findings = append(report.Findings, monitorFinding...)
-	report.Findings = append(report.Findings, r.mosDNSFinding(monitorAvailable))
 
 	policyState, policyStateAvailable, policyFinding := r.policyFinding(ctx)
 	report.Findings = append(report.Findings, policyFinding)
@@ -348,61 +347,6 @@ func latestRefreshFailure(alerts []model.AlertEvent) *model.AlertEvent {
 		}
 	}
 	return latest
-}
-
-func (r Runner) mosDNSFinding(monitorAvailable bool) Finding {
-	finding := Finding{
-		ID:             "recognition.mosdns",
-		Group:          "recognition",
-		Title:          "MosDNS 识别同步",
-		AffectsOverall: false,
-	}
-	if r.Device.Archived || !r.Device.Enabled {
-		finding.Status = StatusSkipped
-		finding.Summary = "设备停用期间不检查 MosDNS。"
-		return finding
-	}
-	if !r.Device.MonitoringFlag() {
-		finding.Status = StatusDisabled
-		finding.Summary = "仅管理模式下不运行 MosDNS 同步。"
-		return finding
-	}
-	if !r.Device.MosDNS.Configured() {
-		finding.Status = StatusDisabled
-		finding.Summary = "MosDNS 识别同步未启用。"
-		return finding
-	}
-	if !monitorAvailable || r.Manager == nil {
-		finding.Status = StatusSkipped
-		finding.Summary = "采集器不可用，暂不检查 MosDNS 同步状态。"
-		return finding
-	}
-	status := r.Manager.MosDNSStatus(r.Device.ID)
-	finding.Evidence = map[string]any{
-		"enabled":     status.Enabled,
-		"lastAttempt": status.LastAttempt,
-		"lastSuccess": status.LastSuccess,
-	}
-	switch {
-	case status.LastError != "" && status.LastSuccess.IsZero():
-		finding.Status = StatusError
-		finding.Summary = "MosDNS 已配置，但尚未成功同步。"
-		finding.Recommendation = "检查 MosDNS 地址、权限和服务日志。"
-		finding.Evidence["lastError"] = status.LastError
-	case status.LastError != "":
-		finding.Status = StatusWarning
-		finding.Summary = "MosDNS 最近一次同步失败，但仍有历史成功记录。"
-		finding.Recommendation = "检查 MosDNS 连通性并观察下一次同步。"
-		finding.Evidence["lastError"] = status.LastError
-	case status.LastSuccess.IsZero():
-		finding.Status = StatusWarning
-		finding.Summary = "MosDNS 已配置，尚未完成首次同步。"
-		finding.Recommendation = "等待同步周期结束后重新检查。"
-	default:
-		finding.Status = StatusOK
-		finding.Summary = "MosDNS 最近一次同步成功。"
-	}
-	return finding
 }
 
 func (r Runner) policyFinding(ctx context.Context) (policyv2.DeviceState, bool, Finding) {

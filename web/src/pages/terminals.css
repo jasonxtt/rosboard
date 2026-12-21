@@ -184,69 +184,6 @@
   padding: var(--space-3);
 }
 
-/* ---------- 流量分布 bars ---------- */
-
-.flow-bars {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.flow-note {
-  font-size: var(--text-sm);
-}
-
-.flow-bar-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.flow-bar-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.flow-bar-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: 600;
-}
-
-.flow-bar-rates {
-  font-size: var(--text-sm);
-  color: var(--ink-2);
-}
-
-.flow-bar-track {
-  height: 6px;
-  border-radius: var(--r-pill);
-  background: var(--glass-2);
-  overflow: hidden;
-}
-
-.flow-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  transition: width var(--motion-fast);
-}
-
-.flow-bar-down {
-  background: var(--grad-brand);
-}
-
-.flow-bar-up {
-  background: var(--accent-2);
-}
-
-.flow-bar-legend {
-  font-size: var(--text-xs);
-}
-
 /* ---------- 历史记录 ---------- */
 
 .terminal-history {

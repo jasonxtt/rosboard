@@ -21,7 +21,7 @@ func TestEmptySnapshotUsesJSONArrays(t *testing.T) {
 	snapshot := (&Monitor{}).Snapshot()
 
 	value := reflect.ValueOf(snapshot)
-	for _, field := range []string{"Interfaces", "Terminals", "Capabilities", "Protocols", "Policies", "Routes", "Alerts", "Warnings"} {
+	for _, field := range []string{"Interfaces", "Terminals", "Capabilities", "Policies", "Routes", "Alerts", "Warnings"} {
 		if value.FieldByName(field).IsNil() {
 			t.Fatalf("%s must be an empty slice, not nil", field)
 		}
@@ -372,14 +372,14 @@ func TestBuildTerminalsKeepsRawTupleAndTerminalTrafficDirection(t *testing.T) {
 	}
 }
 
-func TestProtocolAnalysisDisabledPreservesConnectionStatsWithoutClassification(t *testing.T) {
+func TestBuildTerminalsPreservesRawConnectionStats(t *testing.T) {
 	storage, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = storage.Close() })
 
-	monitor := &Monitor{store: storage, protocolAnalysis: false}
+	monitor := &Monitor{store: storage}
 	connections := []routeros.FirewallConnection{{
 		Protocol: "tcp", SrcAddress: "198.51.100.20", SrcPort: "443", DstAddress: "203.0.113.10", DstPort: "51000",
 		ReplySrcAddress: "10.0.0.8", ReplySrcPort: "51000", ReplyDstAddress: "198.51.100.20", ReplyDstPort: "443",
@@ -403,38 +403,11 @@ func TestProtocolAnalysisDisabledPreservesConnectionStatsWithoutClassification(t
 	if detail.Terminal.ConnectionCount != 1 || detail.Terminal.CurrentUploadBps != 800 || detail.Terminal.CurrentDownloadBps != 7200 {
 		t.Fatalf("connection counts and rates must remain available: %#v", detail.Terminal)
 	}
-	if len(detail.Connections) != 1 {
-		t.Fatalf("expected one raw connection, got %#v", detail.Connections)
-	}
-	connection := detail.Connections[0]
-	if connection.Protocol != "tcp" || connection.ApplicationID != "" || connection.Application != "" || connection.Service != "" || connection.ApplicationSource != "" || connection.Estimated {
-		t.Fatalf("disabled analysis must retain only raw protocol data: %#v", connection)
-	}
-	if len(detail.FlowCategories) != 0 || len(detail.FamilyFlows["ipv4"]) != 0 {
-		t.Fatalf("disabled analysis must omit flow categories: %#v", detail)
+	if len(detail.Connections) != 1 || detail.Connections[0].Protocol != "tcp" {
+		t.Fatalf("expected one raw tcp connection, got %#v", detail.Connections)
 	}
 	if got := connectionProtocolCounts(connections, nil); got != (model.ConnectionProtocolCounts{TCP: 1}) {
 		t.Fatalf("raw connection protocol counts changed: %#v", got)
-	}
-}
-
-func TestProtocolSamplesAreNotSavedWhenAnalysisDisabled(t *testing.T) {
-	storage, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = storage.Close() })
-
-	monitor := &Monitor{store: storage, protocolAnalysis: false}
-	if err := monitor.saveProtocolSamples(context.Background(), time.Unix(1700, 0).UTC(), []model.ProtocolStat{{Name: "HTTPS", Kind: "tcp", Connections: 1}}); err != nil {
-		t.Fatalf("disabled protocol sample save returned an error: %v", err)
-	}
-	samples, err := storage.ProtocolSamples(context.Background(), time.Unix(0, 0).UTC())
-	if err != nil {
-		t.Fatalf("load protocol samples: %v", err)
-	}
-	if len(samples) != 0 {
-		t.Fatalf("disabled analysis must not add protocol samples: %#v", samples)
 	}
 }
 
@@ -924,7 +897,7 @@ func TestRefreshTerminalRateProjectionUpdatesOnlyCurrentConnectionData(t *testin
 		OrigBytes: "3000", ReplBytes: "4000", OrigRate: "300", ReplRate: "400", SeenReply: "true",
 	}}
 
-	refreshTerminalRateProjection(context.Background(), details, parseCIDRs([]string{"10.0.0.0/24", "fd00::/64"}), nil, routeMatcher{}, connectionsV4, connectionsV6, ratesUpdatedAt, nil, true)
+	refreshTerminalRateProjection(details, parseCIDRs([]string{"10.0.0.0/24", "fd00::/64"}), nil, routeMatcher{}, connectionsV4, connectionsV6, ratesUpdatedAt)
 
 	detail := details[terminal.ID]
 	if !detail.RatesUpdatedAt.Equal(ratesUpdatedAt) {
@@ -938,16 +911,6 @@ func TestRefreshTerminalRateProjectionUpdatesOnlyCurrentConnectionData(t *testin
 	}
 	if len(detail.Connections) != 2 || detail.FamilySummaries["ipv4"].CurrentDownloadBps != 200 || detail.FamilySummaries["ipv6"].CurrentUploadBps != 300 {
 		t.Fatalf("connection and family rate projection is incomplete: %#v", detail)
-	}
-	var httpsConnection *model.TerminalConnection
-	for index := range detail.Connections {
-		if detail.Connections[index].DestinationPort == "443" {
-			httpsConnection = &detail.Connections[index]
-			break
-		}
-	}
-	if httpsConnection == nil || !httpsConnection.Estimated || httpsConnection.ApplicationID != "" || httpsConnection.Application != "" || httpsConnection.ApplicationSource != "" || httpsConnection.Service != "HTTP协议" {
-		t.Fatalf("unmatched connection should retain service fallback: %#v", detail.Connections)
 	}
 	if len(detail.History) != 1 || detail.History[0].TotalUploadBytes != 8000 {
 		t.Fatalf("rate refresh must not alter history: %#v", detail.History)
@@ -966,7 +929,6 @@ func TestPreserveTerminalRateProjectionKeepsNewerRatesDuringFullRefreshCommit(t 
 	source := model.DashboardSnapshot{
 		Terminals: []model.Terminal{latestTerminal},
 		Overview:  model.Overview{ConnectionCount: 2},
-		Protocols: []model.ProtocolStat{{Name: "未知应用", UploadBps: 300, DownloadBps: 400}},
 	}
 
 	preserveTerminalRateProjection(&snapshot, freshDetails, terminalScope{}, source, latestDetails)
@@ -977,7 +939,7 @@ func TestPreserveTerminalRateProjectionKeepsNewerRatesDuringFullRefreshCommit(t 
 	if freshDetails["mac:test"].Terminal.DisplayName != "new metadata" || len(freshDetails["mac:test"].Connections) != 1 {
 		t.Fatalf("detail merge lost metadata or current connections: %#v", freshDetails["mac:test"])
 	}
-	if snapshot.Overview.ConnectionCount != 2 || len(snapshot.Protocols) != 1 {
+	if snapshot.Overview.ConnectionCount != 2 {
 		t.Fatalf("full snapshot did not retain current terminal projection: %#v", snapshot)
 	}
 }

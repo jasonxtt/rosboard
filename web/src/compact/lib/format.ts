@@ -8,7 +8,6 @@ export function viewTitle(view: ActiveView) {
     terminals: '终端监控',
     load: '负载历史',
     resource: '资源监控',
-    protocols: '协议统计',
     policies: '策略统计',
     dhcp: 'DHCP',
     routes: '路由 / 分流',
@@ -17,7 +16,6 @@ export function viewTitle(view: ActiveView) {
     'policy-routing': '策略路由',
     'access-control': '访问控制',
     containers: '容器管理',
-    recognition: '识别设置',
   }
   return titles[view]
 }

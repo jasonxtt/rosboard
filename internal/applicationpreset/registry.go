@@ -60,20 +60,6 @@ func trustedRulePath(rawPath string) (string, bool) {
 	return rulePath, true
 }
 
-type DomainEntry struct {
-	PresetID string
-	Name     string
-	Category string
-	RuleType string
-	Domain   string
-}
-
-type Match struct {
-	Preset        ApplicationPreset
-	MatchedDomain string
-	Ambiguous     bool
-}
-
 type Registry struct {
 	presets []ApplicationPreset
 }
@@ -154,66 +140,4 @@ func (r *Registry) Get(id string) (ApplicationPreset, bool) {
 		}
 	}
 	return ApplicationPreset{}, false
-}
-
-// MatchDomain follows TargetList DOMAIN/DOMAIN-SUFFIX semantics. Every
-// matching preset participates in attribution; a match is ambiguous whenever
-// more than one distinct preset matches, regardless of rule specificity.
-func (r *Registry) MatchDomain(domain string, entries []DomainEntry) Match {
-	domain = normalizeDomain(domain)
-	if domain == "" {
-		return Match{}
-	}
-	matchedDomains := make(map[string]string)
-	for _, entry := range entries {
-		if entry.PresetID == "" || entry.Domain == "" || (entry.RuleType != "DOMAIN" && entry.RuleType != "DOMAIN-SUFFIX") {
-			continue
-		}
-		candidate := normalizeDomain(entry.Domain)
-		if candidate == "" {
-			continue
-		}
-		if entry.RuleType == "DOMAIN" && candidate != domain {
-			continue
-		}
-		if entry.RuleType == "DOMAIN-SUFFIX" && candidate != domain && !strings.HasSuffix(domain, "."+candidate) {
-			continue
-		}
-		if len(candidate) > len(matchedDomains[entry.PresetID]) {
-			matchedDomains[entry.PresetID] = candidate
-		}
-	}
-	if len(matchedDomains) == 0 {
-		return Match{}
-	}
-	matchedDomain := ""
-	for _, candidate := range matchedDomains {
-		if len(candidate) > len(matchedDomain) {
-			matchedDomain = candidate
-		}
-	}
-	if len(matchedDomains) != 1 {
-		return Match{MatchedDomain: matchedDomain, Ambiguous: true}
-	}
-	for presetID := range matchedDomains {
-		preset, ok := r.Get(presetID)
-		if !ok {
-			return Match{}
-		}
-		return Match{Preset: preset, MatchedDomain: matchedDomain}
-	}
-	return Match{}
-}
-
-func normalizeDomain(value string) string {
-	value = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(value, ".")))
-	if value == "" || strings.Contains(value, "..") || strings.ContainsAny(value, "/ :") {
-		return ""
-	}
-	for _, label := range strings.Split(value, ".") {
-		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return ""
-		}
-	}
-	return value
 }

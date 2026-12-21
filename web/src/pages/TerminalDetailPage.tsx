@@ -3,15 +3,14 @@ import { formatBitRate, formatBytes, formatDateTime, formatDuration, formatRelat
 import { useShell } from '../shell/useShell'
 import { Badge, Button, Card, DataTable, EmptyState, SegTabs, Skeleton, Tooltip } from '../ui'
 import { ConnectionTable } from '../features/monitor-detail/ConnectionTable'
-import { fetchProtocols, fetchTerminalDetail, type TerminalDetail, type TerminalFlowCategory } from '../features/monitor-detail/api'
+import { fetchTerminalDetail, type TerminalDetail } from '../features/monitor-detail/api'
 import { useMonitorResource } from '../features/monitor-detail/hooks'
 import { terminalStateText, terminalStateTone } from '../features/monitor-detail/utils'
 
-type DetailTab = 'connections' | 'flows' | 'history'
+type DetailTab = 'connections' | 'history'
 
 const DETAIL_TABS: Array<{ value: DetailTab; label: string }> = [
   { value: 'connections', label: '连接详情' },
-  { value: 'flows', label: '流量分布' },
   { value: 'history', label: '历史记录' },
 ]
 
@@ -20,38 +19,7 @@ const DETAIL_TAB_RE = /^#\/terminals\/[^/]+\/([a-z-]+)$/
 /** Hash-routed tab (`#/terminals/<id>/<tab>`); missing/unknown → connections. */
 function detailTabFromHash(): DetailTab {
   const seg = DETAIL_TAB_RE.exec(window.location.hash)?.[1]
-  return seg === 'flows' || seg === 'history' ? seg : 'connections'
-}
-
-function FlowBars({ flows }: { flows: TerminalFlowCategory[] }) {
-  const maxPercent = Math.max(1, ...flows.map((flow) => Math.max(flow.uploadPercent, flow.downloadPercent)))
-  return (
-    <div className="flow-bars">
-      <p className="faint flow-note">按当前活动连接的协议与端口估算，不等同于 DPI 应用识别。</p>
-      {flows.map((flow) => (
-        <div key={flow.name} className="flow-bar-row">
-          <div className="flow-bar-head">
-            <span className="flow-bar-name">
-              {flow.name}
-              {flow.estimated ? <Badge tone="warn">估算</Badge> : null}
-            </span>
-            <span className="flow-bar-rates num">
-              ↓ {formatBitRate(flow.currentDownloadBps)} · ↑ {formatBitRate(flow.currentUploadBps)}
-            </span>
-          </div>
-          <div className="flow-bar-track" role="img" aria-label={`${flow.name} 下载占比 ${flow.downloadPercent.toFixed(1)}%，上传占比 ${flow.uploadPercent.toFixed(1)}%`}>
-            <span className="flow-bar-fill flow-bar-down" style={{ width: `${Math.min(100, (flow.downloadPercent / maxPercent) * 100)}%` }} />
-          </div>
-          <div className="flow-bar-track">
-            <span className="flow-bar-fill flow-bar-up" style={{ width: `${Math.min(100, (flow.uploadPercent / maxPercent) * 100)}%` }} />
-          </div>
-          <div className="flow-bar-legend faint num">
-            ↓ {formatBytes(flow.totalDownloadBytes)} · {flow.downloadPercent.toFixed(1)}%　↑ {formatBytes(flow.totalUploadBytes)} · {flow.uploadPercent.toFixed(1)}%
-          </div>
-        </div>
-      ))}
-    </div>
-  )
+  return seg === 'history' ? seg : 'connections'
 }
 
 function HistoryView({ detail }: { detail: TerminalDetail }) {
@@ -161,7 +129,6 @@ export default function TerminalDetailPage({ terminalId, onBack }: TerminalDetai
     reloadNonce,
   ])
   const [tab, setTab] = useState<DetailTab>(() => detailTabFromHash())
-  const [protocolsEnabled, setProtocolsEnabled] = useState<boolean | null>(null)
   const isRouterSelf = terminalId === 'routeros:self'
 
   // Browser back/forward and direct hash edits drive the detail tab too.
@@ -179,21 +146,6 @@ export default function TerminalDetailPage({ terminalId, onBack }: TerminalDetai
     setTab(next)
     window.history.pushState(null, '', next === 'connections' ? `#/terminals/${encodeURIComponent(terminalId)}` : `#/terminals/${encodeURIComponent(terminalId)}/${next}`)
   }
-
-  useEffect(() => {
-    let cancelled = false
-    fetchProtocols(scopedPath)
-      .then((response) => {
-        if (!cancelled) setProtocolsEnabled(response.enabled)
-      })
-      .catch(() => {
-        if (!cancelled) setProtocolsEnabled(null)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- scopedPath 随 shell 每次轮询重建，设备切换才需要重新探测
-  }, [selectedDeviceId])
 
   const terminal = detail?.terminal ?? null
   const chips = useMemo(() => {
@@ -276,20 +228,6 @@ export default function TerminalDetailPage({ terminalId, onBack }: TerminalDetai
       {tab === 'connections' ? (
         <Card className="detail-connections-card">
           <ConnectionTable connections={detail.connections} emptyLabel={detail.connections.length === 0 ? '当前没有活动连接' : '没有符合筛选条件的连接'} />
-        </Card>
-      ) : null}
-
-      {tab === 'flows' ? (
-        <Card title="流量分布" sub="按应用分类的实时速率与累计占比">
-          {protocolsEnabled === false ? (
-            <EmptyState icon="🧭" title="未开启协议分析" description="在「识别设置」中为该设备开启协议分析后，这里会展示按应用分类的流量分布。" />
-          ) : protocolsEnabled === null ? (
-            <Skeleton lines={4} height={14} />
-          ) : detail.flowCategories.length === 0 ? (
-            <EmptyState icon="📊" title="当前暂无足够连接用于估算流量分布" description="等有活动连接后，这里会显示各应用分类的占比。" />
-          ) : (
-            <FlowBars flows={detail.flowCategories} />
-          )}
         </Card>
       ) : null}
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,11 +90,6 @@ type TerminalHistorySnapshot struct {
 	DownloadBytes int64
 }
 
-type DNSWatermark struct {
-	QueryTime time.Time
-	TraceID   string
-}
-
 func Open(dataDir string) (*Store, error) {
 	dbPath := filepath.Join(dataDir, "rosboard.db")
 	db, err := sql.Open("sqlite", dbPath)
@@ -159,8 +153,7 @@ func (s *Store) ForDevice(deviceID string) *Store {
 	child, err := s.OpenDevice(deviceID)
 	if err != nil {
 		// Never fall back to the owner database for another device: the owner
-		// DB hosts the default device's data, and DNS rows are physically
-		// scoped per device database. Callers must handle the nil store.
+		// DB hosts the default device's data. Callers must handle the nil store.
 		return nil
 	}
 	return child
@@ -333,45 +326,6 @@ func (s *Store) initSchema() error {
 			upload_bps REAL NOT NULL,
 			download_bps REAL NOT NULL
 		);`,
-		`CREATE TABLE IF NOT EXISTS protocol_samples (
-			ts INTEGER NOT NULL,
-			name TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			connections INTEGER NOT NULL,
-			upload_bps REAL NOT NULL,
-			download_bps REAL NOT NULL,
-			PRIMARY KEY (ts, name, kind)
-		);`,
-		`CREATE TABLE IF NOT EXISTS dns_observations (
-			dedupe_key TEXT PRIMARY KEY,
-			trace_id TEXT NOT NULL,
-			client_ip TEXT NOT NULL,
-			domain TEXT NOT NULL,
-			answer_ip TEXT NOT NULL,
-			query_type TEXT NOT NULL,
-			query_time_ns INTEGER NOT NULL,
-			ttl INTEGER NOT NULL,
-			effective_tag TEXT NOT NULL DEFAULT '',
-			ingested_at_ns INTEGER NOT NULL
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_dns_observations_query_time ON dns_observations(query_time_ns DESC);`,
-		`CREATE TABLE IF NOT EXISTS dns_features (
-			client_ip TEXT NOT NULL,
-			domain TEXT NOT NULL,
-			answer_ip TEXT NOT NULL,
-			query_type TEXT NOT NULL,
-			first_seen_ns INTEGER NOT NULL,
-			last_seen_ns INTEGER NOT NULL,
-			hit_count INTEGER NOT NULL,
-			last_ttl INTEGER NOT NULL,
-			effective_tag TEXT NOT NULL DEFAULT '',
-			PRIMARY KEY (client_ip, domain, answer_ip)
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_dns_features_client_answer ON dns_features(client_ip, answer_ip, hit_count DESC, last_seen_ns DESC);`,
-		`CREATE TABLE IF NOT EXISTS mosdns_state (
-			key TEXT PRIMARY KEY,
-			value TEXT NOT NULL
-		);`,
 	}
 
 	for _, statement := range schema {
@@ -403,10 +357,7 @@ func (s *Store) initSchema() error {
 	if err := s.initRetentionIndexes(); err != nil {
 		return err
 	}
-	if err := s.migrateLegacyDNSScope(); err != nil {
-		return err
-	}
-	if err := s.backfillDNSFeatures(); err != nil {
+	if err := s.dropLegacyRecognitionTables(); err != nil {
 		return err
 	}
 	if err := s.initAuthSchema(); err != nil {
@@ -432,34 +383,6 @@ func (s *Store) initDeviceSchema() error {
 		`CREATE TABLE IF NOT EXISTS connection_state (device_id TEXT NOT NULL, conn_key TEXT NOT NULL, terminal_id TEXT NOT NULL, upload_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (device_id, conn_key))`,
 		`CREATE TABLE IF NOT EXISTS terminal_history (device_id TEXT NOT NULL, terminal_id TEXT NOT NULL, ts INTEGER NOT NULL, online_seconds INTEGER NOT NULL, upload_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, PRIMARY KEY (device_id, terminal_id, ts))`,
 		`CREATE TABLE IF NOT EXISTS load_samples (device_id TEXT NOT NULL, ts INTEGER NOT NULL, cpu_percent REAL NOT NULL, memory_percent REAL NOT NULL, online_terminals INTEGER NOT NULL, connection_count INTEGER NOT NULL DEFAULT -1, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, storage_percent REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, ts))`,
-		`CREATE TABLE IF NOT EXISTS protocol_samples (device_id TEXT NOT NULL, ts INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, connections INTEGER NOT NULL, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, PRIMARY KEY (device_id, ts, name, kind))`,
-		`CREATE TABLE IF NOT EXISTS dns_observations (
-			dedupe_key TEXT PRIMARY KEY,
-			trace_id TEXT NOT NULL,
-			client_ip TEXT NOT NULL,
-			domain TEXT NOT NULL,
-			answer_ip TEXT NOT NULL,
-			query_type TEXT NOT NULL,
-			query_time_ns INTEGER NOT NULL,
-			ttl INTEGER NOT NULL,
-			effective_tag TEXT NOT NULL DEFAULT '',
-			ingested_at_ns INTEGER NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_dns_observations_query_time ON dns_observations(query_time_ns DESC)`,
-		`CREATE TABLE IF NOT EXISTS dns_features (
-			client_ip TEXT NOT NULL,
-			domain TEXT NOT NULL,
-			answer_ip TEXT NOT NULL,
-			query_type TEXT NOT NULL,
-			first_seen_ns INTEGER NOT NULL,
-			last_seen_ns INTEGER NOT NULL,
-			hit_count INTEGER NOT NULL,
-			last_ttl INTEGER NOT NULL,
-			effective_tag TEXT NOT NULL DEFAULT '',
-			PRIMARY KEY (client_ip, domain, answer_ip)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_dns_features_client_answer ON dns_features(client_ip, answer_ip, hit_count DESC, last_seen_ns DESC)`,
-		`CREATE TABLE IF NOT EXISTS mosdns_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	}
 	for _, statement := range statements {
@@ -468,6 +391,9 @@ func (s *Store) initDeviceSchema() error {
 		}
 	}
 	if err := s.initRetentionIndexes(); err != nil {
+		return err
+	}
+	if err := s.dropLegacyRecognitionTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
@@ -512,7 +438,6 @@ func (s *Store) migrateLegacyDevice(sourcePath, deviceID string) error {
 		`INSERT OR REPLACE INTO connection_state SELECT device_id, conn_key, terminal_id, upload_bytes, download_bytes, last_seen FROM legacy.connection_state WHERE device_id = ?`,
 		`INSERT OR REPLACE INTO terminal_history SELECT device_id, terminal_id, ts, online_seconds, upload_bytes, download_bytes FROM legacy.terminal_history WHERE device_id = ?`,
 		`INSERT OR REPLACE INTO load_samples SELECT device_id, ts, cpu_percent, memory_percent, online_terminals, connection_count, upload_bps, download_bps, storage_percent FROM legacy.load_samples WHERE device_id = ?`,
-		`INSERT OR REPLACE INTO protocol_samples SELECT device_id, ts, name, kind, connections, upload_bps, download_bps FROM legacy.protocol_samples WHERE device_id = ?`,
 		`INSERT INTO store_meta (key, value) VALUES ('legacy_shared_database_migrated', ?)`,
 	}
 	for index, statement := range statements {
@@ -570,7 +495,6 @@ func (s *Store) migrateDeviceScope() error {
 		`ALTER TABLE connection_state RENAME TO connection_state_legacy`,
 		`ALTER TABLE terminal_history RENAME TO terminal_history_legacy`,
 		`ALTER TABLE load_samples RENAME TO load_samples_legacy`,
-		`ALTER TABLE protocol_samples RENAME TO protocol_samples_legacy`,
 		`CREATE TABLE interface_samples (device_id TEXT NOT NULL, ts INTEGER NOT NULL, interface_name TEXT NOT NULL, rx_bps REAL NOT NULL, tx_bps REAL NOT NULL, PRIMARY KEY (device_id, ts, interface_name))`,
 		`CREATE TABLE terminals (device_id TEXT NOT NULL, id TEXT NOT NULL, mac TEXT, display_name TEXT NOT NULL, remark TEXT NOT NULL DEFAULT '', tracking_since INTEGER NOT NULL, last_seen INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'offline', online_since INTEGER NOT NULL DEFAULT 0, custom_name TEXT NOT NULL DEFAULT '', PRIMARY KEY (device_id, id))`,
 		`CREATE UNIQUE INDEX idx_terminals_device_mac ON terminals(device_id, mac) WHERE mac IS NOT NULL AND mac <> ''`,
@@ -579,7 +503,6 @@ func (s *Store) migrateDeviceScope() error {
 		`CREATE TABLE connection_state (device_id TEXT NOT NULL, conn_key TEXT NOT NULL, terminal_id TEXT NOT NULL, upload_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (device_id, conn_key))`,
 		`CREATE TABLE terminal_history (device_id TEXT NOT NULL, terminal_id TEXT NOT NULL, ts INTEGER NOT NULL, online_seconds INTEGER NOT NULL, upload_bytes INTEGER NOT NULL, download_bytes INTEGER NOT NULL, PRIMARY KEY (device_id, terminal_id, ts))`,
 		`CREATE TABLE load_samples (device_id TEXT NOT NULL, ts INTEGER NOT NULL, cpu_percent REAL NOT NULL, memory_percent REAL NOT NULL, online_terminals INTEGER NOT NULL, connection_count INTEGER NOT NULL DEFAULT -1, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, storage_percent REAL NOT NULL DEFAULT 0, PRIMARY KEY (device_id, ts))`,
-		`CREATE TABLE protocol_samples (device_id TEXT NOT NULL, ts INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, connections INTEGER NOT NULL, upload_bps REAL NOT NULL, download_bps REAL NOT NULL, PRIMARY KEY (device_id, ts, name, kind))`,
 		`INSERT INTO interface_samples SELECT 'default', ts, interface_name, rx_bps, tx_bps FROM interface_samples_legacy`,
 		`INSERT INTO terminals SELECT 'default', id, mac, display_name, remark, tracking_since, last_seen, state, online_since, custom_name FROM terminals_legacy`,
 		`INSERT INTO terminal_addresses SELECT 'default', terminal_id, family, address, last_seen FROM terminal_addresses_legacy`,
@@ -587,9 +510,8 @@ func (s *Store) migrateDeviceScope() error {
 		`INSERT INTO connection_state SELECT 'default', conn_key, terminal_id, upload_bytes, download_bytes, last_seen FROM connection_state_legacy`,
 		`INSERT INTO terminal_history SELECT 'default', terminal_id, ts, online_seconds, upload_bytes, download_bytes FROM terminal_history_legacy`,
 		`INSERT INTO load_samples SELECT 'default', ts, cpu_percent, memory_percent, online_terminals, connection_count, upload_bps, download_bps, storage_percent FROM load_samples_legacy`,
-		`INSERT INTO protocol_samples SELECT 'default', ts, name, kind, connections, upload_bps, download_bps FROM protocol_samples_legacy`,
 		`DROP TABLE interface_samples_legacy`, `DROP TABLE terminals_legacy`, `DROP TABLE terminal_addresses_legacy`, `DROP TABLE terminal_totals_legacy`,
-		`DROP TABLE connection_state_legacy`, `DROP TABLE terminal_history_legacy`, `DROP TABLE load_samples_legacy`, `DROP TABLE protocol_samples_legacy`,
+		`DROP TABLE connection_state_legacy`, `DROP TABLE terminal_history_legacy`, `DROP TABLE load_samples_legacy`,
 		`PRAGMA user_version = 2`,
 	}
 	for _, statement := range statements {
@@ -634,41 +556,18 @@ func (s *Store) LoadSamples(ctx context.Context, since time.Time) ([]model.LoadS
 	return result, rows.Err()
 }
 
-func (s *Store) SaveProtocolSamples(ctx context.Context, at time.Time, stats []model.ProtocolStat) error {
-	bucket := at.Unix() - at.Unix()%60
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin protocol samples: %w", err)
-	}
-	defer tx.Rollback()
-	for _, stat := range stats {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO protocol_samples (device_id, ts, name, kind, connections, upload_bps, download_bps) VALUES (?, ?, ?, ?, ?, ?, ?)`, s.deviceID, bucket, stat.Name, stat.Kind, stat.Connections, stat.UploadBps, stat.DownloadBps); err != nil {
-			return fmt.Errorf("save protocol sample: %w", err)
+func (s *Store) dropLegacyRecognitionTables() error {
+	for _, statement := range []string{
+		`DROP TABLE IF EXISTS dns_observations`,
+		`DROP TABLE IF EXISTS dns_features`,
+		`DROP TABLE IF EXISTS mosdns_state`,
+		`DROP TABLE IF EXISTS protocol_samples`,
+	} {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("drop legacy recognition table: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit protocol samples: %w", err)
 	}
 	return nil
-}
-
-func (s *Store) ProtocolSamples(ctx context.Context, since time.Time) ([]model.ProtocolHistorySample, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ts, name, kind, connections, upload_bps, download_bps FROM protocol_samples WHERE device_id = ? AND ts >= ? ORDER BY ts ASC, name ASC`, s.deviceID, since.Unix())
-	if err != nil {
-		return nil, fmt.Errorf("query protocol samples: %w", err)
-	}
-	defer rows.Close()
-	result := make([]model.ProtocolHistorySample, 0)
-	for rows.Next() {
-		var sample model.ProtocolHistorySample
-		var ts int64
-		if err := rows.Scan(&ts, &sample.Name, &sample.Kind, &sample.Connections, &sample.UploadBps, &sample.DownloadBps); err != nil {
-			return nil, fmt.Errorf("scan protocol sample: %w", err)
-		}
-		sample.Timestamp = time.Unix(ts, 0).UTC()
-		result = append(result, sample)
-	}
-	return result, rows.Err()
 }
 
 func (s *Store) SaveInterfaceSample(ctx context.Context, at time.Time, interfaceName string, rxBps, txBps float64) error {
@@ -744,282 +643,6 @@ func (s *Store) LoadInterfaceSamples(ctx context.Context, interfaceNames []strin
 		result = append(result, aggregated[ts])
 	}
 	return result, nil
-}
-
-// migrateLegacyDNSScope clears DNS data that was ingested while MosDNS was a
-// process-global source. Observations, learned features, and the unscoped sync
-// watermark are now owned by individual device databases, so the owner rows
-// cannot be attributed and are dropped once (guarded by a versioned marker).
-func (s *Store) migrateLegacyDNSScope() error {
-	const dnsScopeMarkerVersion = "2"
-	var migrated string
-	err := s.db.QueryRow(`SELECT value FROM mosdns_state WHERE key = 'dns_scope_migrated'`).Scan(&migrated)
-	if err == nil && migrated == dnsScopeMarkerVersion {
-		return nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("inspect DNS scope migration marker: %w", err)
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin DNS scope migration: %w", err)
-	}
-	defer tx.Rollback()
-	for _, statement := range []string{
-		`DELETE FROM dns_observations`,
-		`DELETE FROM dns_features`,
-		// The legacy watermark points at the removed global MosDNS source; a
-		// device-scoped source must start from its own boundary.
-		`DELETE FROM mosdns_state WHERE key IN ('watermark_query_time_ns', 'watermark_trace_id')`,
-		`INSERT INTO mosdns_state (key, value) VALUES ('dns_scope_migrated', ?)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-	} {
-		var execErr error
-		if strings.Contains(statement, "?") {
-			_, execErr = tx.Exec(statement, dnsScopeMarkerVersion)
-		} else {
-			_, execErr = tx.Exec(statement)
-		}
-		if execErr != nil {
-			return fmt.Errorf("migrate DNS scope: %w", execErr)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit DNS scope migration: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) backfillDNSFeatures() error {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM dns_features`).Scan(&count); err != nil {
-		return fmt.Errorf("count DNS features: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO dns_features
-		(client_ip, domain, answer_ip, query_type, first_seen_ns, last_seen_ns, hit_count, last_ttl, effective_tag)
-		SELECT client_ip, domain, answer_ip, MAX(query_type), MIN(query_time_ns), MAX(query_time_ns), COUNT(*), MAX(ttl), MAX(effective_tag)
-		FROM dns_observations
-		WHERE client_ip <> '' AND domain <> '' AND answer_ip <> ''
-		GROUP BY client_ip, domain, answer_ip`); err != nil {
-		return fmt.Errorf("backfill DNS features: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) SaveDNSObservations(ctx context.Context, observations []model.DNSObservation, watermark DNSWatermark) (int, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin MosDNS observation batch: %w", err)
-	}
-	defer tx.Rollback()
-	inserted := 0
-	for _, observation := range observations {
-		if observation.DedupeKey == "" || observation.QueryTime.IsZero() || observation.IngestedAt.IsZero() {
-			continue
-		}
-		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO dns_observations
-			(dedupe_key, trace_id, client_ip, domain, answer_ip, query_type, query_time_ns, ttl, effective_tag, ingested_at_ns)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			observation.DedupeKey,
-			observation.TraceID,
-			observation.ClientIP,
-			observation.Domain,
-			observation.AnswerIP,
-			observation.QueryType,
-			observation.QueryTime.UnixNano(),
-			observation.TTL,
-			observation.EffectiveTag,
-			observation.IngestedAt.UnixNano(),
-		)
-		if err != nil {
-			return 0, fmt.Errorf("save MosDNS observation: %w", err)
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return 0, fmt.Errorf("read MosDNS observation result: %w", err)
-		}
-		inserted += int(rows)
-		if rows == 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO dns_features
-			(client_ip, domain, answer_ip, query_type, first_seen_ns, last_seen_ns, hit_count, last_ttl, effective_tag)
-			VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-			ON CONFLICT(client_ip, domain, answer_ip) DO UPDATE SET
-				query_type = excluded.query_type,
-				first_seen_ns = MIN(dns_features.first_seen_ns, excluded.first_seen_ns),
-				last_seen_ns = MAX(dns_features.last_seen_ns, excluded.last_seen_ns),
-				hit_count = dns_features.hit_count + 1,
-				last_ttl = excluded.last_ttl,
-				effective_tag = excluded.effective_tag`,
-			observation.ClientIP,
-			observation.Domain,
-			observation.AnswerIP,
-			observation.QueryType,
-			observation.QueryTime.UnixNano(),
-			observation.QueryTime.UnixNano(),
-			observation.TTL,
-			observation.EffectiveTag,
-		); err != nil {
-			return 0, fmt.Errorf("save DNS feature: %w", err)
-		}
-	}
-	if !watermark.QueryTime.IsZero() {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mosdns_state (key, value) VALUES ('watermark_query_time_ns', ?)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, watermark.QueryTime.UTC().UnixNano()); err != nil {
-			return 0, fmt.Errorf("save MosDNS watermark time: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO mosdns_state (key, value) VALUES ('watermark_trace_id', ?)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, watermark.TraceID); err != nil {
-			return 0, fmt.Errorf("save MosDNS watermark trace: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit MosDNS observation batch: %w", err)
-	}
-	return inserted, nil
-}
-
-func (s *Store) LoadDNSWatermark(ctx context.Context) (DNSWatermark, bool, error) {
-	var raw string
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM mosdns_state WHERE key = 'watermark_query_time_ns'`).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return DNSWatermark{}, false, nil
-		}
-		return DNSWatermark{}, false, fmt.Errorf("load MosDNS watermark time: %w", err)
-	}
-	nanoseconds, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return DNSWatermark{}, false, fmt.Errorf("parse MosDNS watermark time: %w", err)
-	}
-	var traceID string
-	if err := s.db.QueryRowContext(ctx, `SELECT value FROM mosdns_state WHERE key = 'watermark_trace_id'`).Scan(&traceID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return DNSWatermark{}, false, fmt.Errorf("load MosDNS watermark trace: %w", err)
-	}
-	return DNSWatermark{QueryTime: time.Unix(0, nanoseconds).UTC(), TraceID: traceID}, true, nil
-}
-
-func (s *Store) DNSObservations(ctx context.Context, limit int) ([]model.DNSObservation, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("device store is unavailable")
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT dedupe_key, trace_id, client_ip, domain, answer_ip, query_type, query_time_ns, ttl, effective_tag, ingested_at_ns
-		FROM dns_observations ORDER BY query_time_ns DESC, dedupe_key DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query MosDNS observations: %w", err)
-	}
-	defer rows.Close()
-	result := make([]model.DNSObservation, 0, limit)
-	for rows.Next() {
-		var observation model.DNSObservation
-		var queryTime, ingestedAt int64
-		if err := rows.Scan(&observation.DedupeKey, &observation.TraceID, &observation.ClientIP, &observation.Domain, &observation.AnswerIP, &observation.QueryType, &queryTime, &observation.TTL, &observation.EffectiveTag, &ingestedAt); err != nil {
-			return nil, fmt.Errorf("scan MosDNS observation: %w", err)
-		}
-		observation.QueryTime = time.Unix(0, queryTime).UTC()
-		observation.IngestedAt = time.Unix(0, ingestedAt).UTC()
-		result = append(result, observation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate MosDNS observations: %w", err)
-	}
-	return result, nil
-}
-
-func (s *Store) DNSObservationsForMatch(ctx context.Context, since, until time.Time) ([]model.DNSObservation, error) {
-	if since.IsZero() {
-		since = time.Unix(0, 0).UTC()
-	}
-	if until.IsZero() {
-		until = time.Now().UTC()
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT dedupe_key, trace_id, client_ip, domain, answer_ip, query_type, query_time_ns, ttl, effective_tag, ingested_at_ns
-		FROM dns_observations WHERE query_time_ns >= ? AND query_time_ns <= ?
-		ORDER BY query_time_ns DESC LIMIT 50000`, since.UTC().UnixNano(), until.UTC().UnixNano())
-	if err != nil {
-		return nil, fmt.Errorf("query MosDNS match observations: %w", err)
-	}
-	defer rows.Close()
-	result := make([]model.DNSObservation, 0)
-	for rows.Next() {
-		var observation model.DNSObservation
-		var queryTime, ingestedAt int64
-		if err := rows.Scan(&observation.DedupeKey, &observation.TraceID, &observation.ClientIP, &observation.Domain, &observation.AnswerIP, &observation.QueryType, &queryTime, &observation.TTL, &observation.EffectiveTag, &ingestedAt); err != nil {
-			return nil, fmt.Errorf("scan MosDNS match observation: %w", err)
-		}
-		observation.QueryTime = time.Unix(0, queryTime).UTC()
-		observation.IngestedAt = time.Unix(0, ingestedAt).UTC()
-		result = append(result, observation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate MosDNS match observations: %w", err)
-	}
-	return result, nil
-}
-
-func (s *Store) DNSFeaturesForMatch(ctx context.Context, since time.Time) ([]model.DNSFeature, error) {
-	if since.IsZero() {
-		since = time.Unix(0, 0).UTC()
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT client_ip, domain, answer_ip, query_type, first_seen_ns, last_seen_ns, hit_count, last_ttl, effective_tag
-		FROM dns_features WHERE last_seen_ns >= ? ORDER BY last_seen_ns DESC, hit_count DESC`, since.UTC().UnixNano())
-	if err != nil {
-		return nil, fmt.Errorf("query DNS features: %w", err)
-	}
-	defer rows.Close()
-	features := make([]model.DNSFeature, 0)
-	for rows.Next() {
-		var feature model.DNSFeature
-		var firstSeen, lastSeen int64
-		if err := rows.Scan(&feature.ClientIP, &feature.Domain, &feature.AnswerIP, &feature.QueryType, &firstSeen, &lastSeen, &feature.HitCount, &feature.LastTTL, &feature.EffectiveTag); err != nil {
-			return nil, fmt.Errorf("scan DNS feature: %w", err)
-		}
-		feature.FirstSeen = time.Unix(0, firstSeen).UTC()
-		feature.LastSeen = time.Unix(0, lastSeen).UTC()
-		features = append(features, feature)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate DNS features: %w", err)
-	}
-	return features, nil
-}
-
-func (s *Store) DNSFeatureSummary(ctx context.Context) (int, time.Time, error) {
-	var count int
-	var lastSeen int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(last_seen_ns), 0) FROM dns_features`).Scan(&count, &lastSeen); err != nil {
-		return 0, time.Time{}, fmt.Errorf("query DNS feature summary: %w", err)
-	}
-	if lastSeen == 0 {
-		return count, time.Time{}, nil
-	}
-	return count, time.Unix(0, lastSeen).UTC(), nil
-}
-
-func (s *Store) PruneDNSObservations(ctx context.Context, before time.Time) error {
-	if before.IsZero() {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM dns_observations WHERE query_time_ns < ?`, before.UTC().UnixNano()); err != nil {
-		return fmt.Errorf("prune MosDNS observations: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) PruneDNSFeatures(ctx context.Context, before time.Time) error {
-	if before.IsZero() {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM dns_features WHERE last_seen_ns < ?`, before.UTC().UnixNano()); err != nil {
-		return fmt.Errorf("prune DNS features: %w", err)
-	}
-	return nil
 }
 
 func (s *Store) ApplyTerminalMetadata(ctx context.Context, merges []TerminalMerge, terminals []TerminalSnapshot) (map[string]TerminalTotal, error) {
@@ -1653,9 +1276,6 @@ func (s *Store) PurgeDevice(ctx context.Context, deviceID string) error {
 			if err := child.purgeDeviceData(ctx, deviceID); err != nil {
 				return err
 			}
-			if err := child.purgeDNSData(ctx); err != nil {
-				return err
-			}
 			if err := child.purgePolicyData(ctx); err != nil {
 				return err
 			}
@@ -1679,26 +1299,7 @@ func (s *Store) PurgeDevice(ctx context.Context, deviceID string) error {
 	if err := s.purgeDeviceData(ctx, deviceID); err != nil {
 		return err
 	}
-	if err := s.purgeDNSData(ctx); err != nil {
-		return err
-	}
 	return s.purgePolicyData(ctx)
-}
-
-// purgeDNSData clears the DNS observations, learned features, and sync state
-// stored in this database. Within a device database every row belongs to that
-// device; in the owner database the DNS tables host the default device only.
-func (s *Store) purgeDNSData(ctx context.Context) error {
-	for _, statement := range []string{
-		`DELETE FROM dns_observations`,
-		`DELETE FROM dns_features`,
-		`DELETE FROM mosdns_state`,
-	} {
-		if _, err := s.db.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("purge DNS data: %w", err)
-		}
-	}
-	return nil
 }
 
 func (s *Store) purgePolicyData(ctx context.Context) error {
@@ -1734,7 +1335,7 @@ func (s *Store) purgeDeviceData(ctx context.Context, deviceID string) error {
 	defer tx.Rollback()
 	for _, table := range []string{
 		"interface_samples", "terminal_addresses", "terminal_totals", "connection_state",
-		"terminal_history", "load_samples", "protocol_samples", "terminals",
+		"terminal_history", "load_samples", "terminals",
 		"access_rules", "access_rule_sources", "access_rule_applications", "access_rule_prefixes", "access_rule_members", "access_rule_migration_issues", "access_audit",
 	} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE device_id = ?`, deviceID); err != nil {
@@ -1766,15 +1367,12 @@ func (s *Store) ResetAll(ctx context.Context) error {
 		if err := child.purgeDeviceData(ctx, child.deviceID); err != nil {
 			return err
 		}
-		if err := child.purgeDNSData(ctx); err != nil {
-			return err
-		}
 		if err := child.purgePolicyData(ctx); err != nil {
 			return err
 		}
 	}
 	// Device databases that are not currently open would otherwise keep their
-	// monitoring and DNS history on disk after a full reset.
+	// monitoring history on disk after a full reset.
 	if err := s.resetClosedDeviceDatabases(ctx, openPaths); err != nil {
 		return err
 	}
@@ -1785,9 +1383,8 @@ func (s *Store) ResetAll(ctx context.Context) error {
 	defer tx.Rollback()
 	for _, table := range []string{
 		"interface_samples", "terminal_addresses", "terminal_totals", "connection_state",
-		"terminal_history", "load_samples", "protocol_samples", "terminals",
+		"terminal_history", "load_samples", "terminals",
 		"auth_sessions", "admin_account", "app_state",
-		"dns_observations", "dns_features", "mosdns_state",
 		"access_rules", "access_rule_sources", "access_rule_applications", "access_rule_prefixes", "access_rule_members", "access_rule_migration_issues", "access_audit", "access_schema_meta",
 		"policy_v2_routing_rule_prefixes", "policy_v2_routing_rule_members", "policy_v2_routing_rule_targets", "policy_v2_routing_rules",
 		"policy_v2_source_rules", "policy_v2_source_versions", "policy_v2_sources",
@@ -1819,10 +1416,14 @@ func (s *Store) resetClosedDeviceDatabase(ctx context.Context, path string) erro
 		return fmt.Errorf("open device database for reset: %w", err)
 	}
 	defer db.Close()
+	for _, legacyTable := range []string{"dns_observations", "dns_features", "mosdns_state", "protocol_samples"} {
+		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+legacyTable); err != nil {
+			return fmt.Errorf("drop legacy %s in %s: %w", legacyTable, filepath.Base(path), err)
+		}
+	}
 	tables := []string{
 		"interface_samples", "terminal_addresses", "terminal_totals", "connection_state",
-		"terminal_history", "load_samples", "protocol_samples", "terminals",
-		"dns_observations", "dns_features", "mosdns_state",
+		"terminal_history", "load_samples", "terminals",
 		"access_rules", "access_rule_sources", "access_rule_applications", "access_rule_prefixes", "access_rule_members", "access_rule_migration_issues", "access_audit", "access_schema_meta",
 		"policy_v2_routing_rule_prefixes", "policy_v2_routing_rule_members", "policy_v2_routing_rule_targets", "policy_v2_routing_rules",
 		"policy_v2_source_rules", "policy_v2_source_versions", "policy_v2_sources",

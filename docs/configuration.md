@@ -20,8 +20,6 @@
 | `devices[].name` | 面板中显示的设备名称 |
 | `devices[].enabled` | 是否在后台持续采集该设备 |
 | `devices[].routeros.*` | 每台设备的 REST 地址、账号、密码、采集接口和终端网段 |
-| `devices[].protocol_analysis` | 是否对该设备启用协议 / 应用分析 |
-| `devices[].mosdns.*` | MosDNS 审计日志归因：`enabled`、`base_url`、`sync_interval_minutes`（同步周期，默认 `5` 分钟）、`match_window_minutes`（实时证据窗口，默认 `30` 分钟；窗口内证据标记为「MosDNS 匹配」，更早学习到的指纹标记为「特征推断」） |
 
 设备由面板在连接测试通过后写入配置文件；每台设备至少需要一个采集接口和一个 IPv4/IPv6 本地 CIDR。支持 `ROSBOARD_LISTEN_ADDRESS`、`ROSBOARD_PORT` 和 `ROSBOARD_DATA_DIR` 环境变量覆盖（`ROSBOARD_PORT` 只写端口号，如 `9090`；同时设置时 `ROSBOARD_LISTEN_ADDRESS` 优先）。自动创建与后续更新的配置文件权限均为 `0600`。
 
@@ -72,7 +70,7 @@ rosboard itself.
 | 完整采集 | 10 秒 | `poll_interval_seconds` | 系统、接口、地址、路由、策略、终端完整快照与接口流量 |
 | 概览实时采集 | 1 秒 | `realtime_poll_interval_seconds` | CPU、内存、所选 WAN 接口速率与图表采样 |
 | 终端发现采集 | 5 秒 | `terminal_poll_interval_seconds` | DHCP、ARP、IPv6 Neighbor、地址/MAC 关联、在线状态、累计流量与历史 |
-| 终端当前速率 | 1 秒 | 固定 | 终端页面可见时仅读取 IPv4/IPv6 conntrack，更新当前上下行速率、连接和流量分类 |
+| 终端当前速率 | 1 秒 | 固定 | 终端页面可见时仅读取 IPv4/IPv6 conntrack，更新当前上下行速率和连接 |
 
 终端当前速率采集不受上述三个配置项、也不受页面「自动刷新」设置控制；终端页面离开或隐藏约 30 秒后会自动停止。页面刷新设置只控制浏览器读取后端缓存并更新显示：终端列表、终端详情、实时概览以及负载/流量历史遵从所选周期；选择停止后只停止周期读取，立即刷新仍然有效。
 

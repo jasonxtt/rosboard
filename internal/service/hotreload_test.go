@@ -142,8 +142,8 @@ func TestMonitorManagerHotReloadLifecycle(t *testing.T) {
 	go func() {
 		defer raceWG.Done()
 		for i := 0; i < 40; i++ {
-			_ = manager.RecognitionStatus("dev-hot")
-			_ = manager.MosDNSStatus("dev-hot")
+			_ = manager.Statuses(false, cfg.Devices)
+			_ = manager.FleetOverview(time.Now(), cfg.Devices)
 		}
 	}()
 	raceWG.Wait()
@@ -196,9 +196,6 @@ func TestMonitorTerminalDetailAndMetadataUpdateAreRaceFree(t *testing.T) {
 			FamilySummaries: map[string]model.Terminal{
 				"ipv4": mon.snapshot.Terminals[0],
 			},
-			FamilyFlows: map[string][]model.TerminalFlowCategory{
-				"ipv4": {{Name: "web", CurrentDownloadBps: 100}},
-			},
 		},
 	}
 	mon.mu.Unlock()
@@ -214,9 +211,6 @@ func TestMonitorTerminalDetailAndMetadataUpdateAreRaceFree(t *testing.T) {
 			}
 			for _, summary := range detail.FamilySummaries {
 				_ = summary.DisplayName
-			}
-			for _, flows := range detail.FamilyFlows {
-				_ = len(flows)
 			}
 		}
 	}()

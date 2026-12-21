@@ -4,18 +4,6 @@ poll_interval_seconds: 10
 realtime_poll_interval_seconds: 1
 terminal_poll_interval_seconds: 5
 sample_retention_hours: 48
-# 识别设置（协议分析 / MosDNS）全部按设备配置：
-# devices:
-#   - id: ros-a
-#     name: ROS A
-#     enabled: true
-#     routeros: { ... }
-#     protocol_analysis: true
-#     mosdns:
-#       enabled: true
-#       base_url: "http://10.0.0.3"
-#       sync_interval_minutes: 5
-#       match_window_minutes: 30
 allowed_cidrs:
   - "127.0.0.0/8"
   - "::1/128"

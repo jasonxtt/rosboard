@@ -175,7 +175,7 @@ func TestDiagnosticsExportReturnsSanitizedZipFromCachedDeepReport(t *testing.T) 
 			t.Fatalf("export entry %s contains a forbidden fixture value", file.Name)
 		}
 	}
-	for _, path := range []string{"manifest.json", "health-report.json", "routeros/snapshot.json", "monitor/status.json", "policy/status.json", "access/status.json", "recognition/mosdns.json", "update/status.json", "logs/recent.log"} {
+	for _, path := range []string{"manifest.json", "health-report.json", "routeros/snapshot.json", "monitor/status.json", "policy/status.json", "access/status.json", "update/status.json", "logs/recent.log"} {
 		if !paths[path] {
 			t.Fatalf("export missing %s: %#v", path, paths)
 		}

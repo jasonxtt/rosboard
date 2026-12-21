@@ -6,13 +6,12 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"rosboard/internal/config"
 	"rosboard/internal/store"
 )
 
-func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
+func TestReloadCollectionPreservesTerminalDetail(t *testing.T) {
 	var blockROS atomic.Bool
 	releaseROS := make(chan struct{})
 	ros := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,14 +49,6 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		ros.Close()
 	}()
 
-	var mosDNSHits atomic.Int64
-	mosdnsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mosDNSHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"pagination":{"total_items":0,"total_pages":1,"current_page":1,"items_per_page":200},"logs":[]}`))
-	}))
-	defer mosdnsServer.Close()
-
 	device := config.DeviceConfig{
 		ID:                "dev-preserve",
 		Name:              "Main ROS",
@@ -65,12 +56,6 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		MonitoringEnabled: config.BoolPtr(true),
 		SortOrder:         1,
 		RouterOS:          config.RouterOSConfig{BaseURL: ros.URL, Username: "admin", Password: "secret"},
-		MosDNS: config.MosDNSConfig{
-			Enabled:             true,
-			BaseURL:             mosdnsServer.URL,
-			SyncIntervalMinutes: 60,
-			MatchWindowMinutes:  5,
-		},
 	}
 	cfg := config.Config{
 		DataDir:                     t.TempDir(),
@@ -115,23 +100,6 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		t.Fatalf("expected initial TerminalDetail for %q, got ok=%v detail=%+v", termID, ok, detail)
 	}
 
-	// Wait briefly for initial MosDNS sync to complete.
-	mosDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(mosDeadline) && mosDNSHits.Load() == 0 {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if mosDNSHits.Load() == 0 {
-		t.Fatal("expected initial MosDNS sync hit after Start")
-	}
-
-	manager.mu.RLock()
-	initialMosDNS := manager.items[device.ID].mosdns
-	manager.mu.RUnlock()
-	if initialMosDNS == nil {
-		t.Fatal("expected initialized MosDNS synchronizer")
-	}
-	hitsBeforeReload := mosDNSHits.Load()
-
 	// Pause RouterOS responses so the newly created monitor cannot finish its first
 	// fresh poll yet; TerminalDetail MUST still be immediately served via SeedFrom.
 	blockROS.Store(true)
@@ -158,34 +126,11 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		t.Fatal("expected warm snapshot UpdatedAt to be preserved after ReloadCollection")
 	}
 
-	// Poll-interval-only reload must keep the existing MosDNS synchronizer untouched.
-	manager.mu.RLock()
-	afterIntervalMosDNS := manager.items[device.ID].mosdns
-	manager.mu.RUnlock()
-	if afterIntervalMosDNS != initialMosDNS {
-		t.Fatal("ReloadCollection unexpectedly rebuilt MosDNSSynchronizer when SampleRetentionHours was unchanged")
-	}
-	time.Sleep(60 * time.Millisecond)
-	if got := mosDNSHits.Load(); got != hitsBeforeReload {
-		t.Fatalf("unexpected extra MosDNS sync after poll-interval-only ReloadCollection: hits %d -> %d", hitsBeforeReload, got)
-	}
-
-	// Changing SampleRetentionHours MUST rebuild MosDNSSynchronizer cleanly.
+	// Changing SampleRetentionHours still preserves TerminalDetail across consecutive hot-reloads.
 	cfg.SampleRetentionHours = 72
 	if err := manager.ReloadCollection(cfg); err != nil {
 		t.Fatalf("ReloadCollection (retention changed): %v", err)
 	}
-	manager.mu.RLock()
-	afterRetentionMosDNS := manager.items[device.ID].mosdns
-	afterRetentionHours := manager.items[device.ID].mosdnsRetentionHours
-	manager.mu.RUnlock()
-	if afterRetentionMosDNS == nil || afterRetentionMosDNS == initialMosDNS {
-		t.Fatal("expected ReloadCollection to rebuild MosDNSSynchronizer when SampleRetentionHours changed")
-	}
-	if afterRetentionHours != 72 {
-		t.Fatalf("expected mosdnsRetentionHours=72, got %d", afterRetentionHours)
-	}
-	// TerminalDetail must still survive consecutive hot-reloads while ROS is blocked.
 	afterRetentionMon, err := manager.Monitor(device.ID)
 	if err != nil {
 		t.Fatalf("Monitor after second ReloadCollection: %v", err)
@@ -194,8 +139,8 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		t.Fatalf("TerminalDetail(%q) lost across second ReloadCollection", termID)
 	}
 
-	// ReconcileDevice (e.g. toggling ProtocolAnalysis on same BaseURL) also preserves TerminalDetail.
-	device.ProtocolAnalysis = true
+	// ReconcileDevice (e.g. changing scope config on same BaseURL) also preserves TerminalDetail.
+	device.RouterOS.TrafficScope = config.TrafficScopeConfig{Mode: "auto"}
 	cfg.Devices[0] = device
 	if err := manager.ReconcileDevice(cfg, device); err != nil {
 		t.Fatalf("ReconcileDevice: %v", err)
@@ -208,7 +153,7 @@ func TestReloadCollectionPreservesTerminalDetailAndMosDNS(t *testing.T) {
 		t.Fatalf("TerminalDetail(%q) lost after ReconcileDevice", termID)
 	}
 
-	// Clean removal cancels both monitor and MosDNS contexts without races.
+	// Clean removal cancels monitor context without races.
 	manager.RemoveDevice(device.ID)
 	if _, err := manager.Monitor(device.ID); err != ErrDeviceNotFound {
 		t.Fatalf("expected ErrDeviceNotFound after RemoveDevice, got %v", err)

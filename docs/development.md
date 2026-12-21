@@ -71,7 +71,6 @@ internal/accesscontrol/  访问控制规则模型与定时阻断
 internal/ownership/      写入对象的 rbs_ 归属命名空间
 internal/subject/        规则主体抽象（被分流与访问控制共用）
 internal/applicationpreset/ 内置应用预设目录
-internal/mosdns/         MosDNS 审计日志客户端
 internal/update/         在线更新与 supervisor 守护协议
 internal/store/          SQLite 持久化
 internal/ui/             嵌入 Go 二进制的前端构建产物

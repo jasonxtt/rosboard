@@ -995,12 +995,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .collection-settings-form { grid-template-columns: minmax(0, 1fr); max-width: 880px; }
 .settings-fieldset { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 20px; min-width: 0; margin: 0; padding: 20px; border: 1px solid var(--hairline); border-radius: 5px; }
 .settings-fieldset legend { padding: 0 6px; color: var(--ink); font-size: 15px; font-weight: 600; }
-.recognition-settings-form > .settings-fieldset:disabled { opacity: .58; }
-.recognition-settings-form > .settings-fieldset:disabled legend { color: var(--stone); }
 .checkbox-label { display: flex; align-content: start; grid-auto-flow: column; align-items: center; justify-content: start; gap: 8px; min-width: 0; }
 .checkbox-label input, .interface-option input, .theme-option > input { color: var(--slate); background-color: var(--surface); border: 1px solid var(--hairline); border-radius: 5px; transition: border-color var(--motion); padding: 0 var(--pad-control-x); }
 .checkbox-label input { width: 16px; height: var(--control-box); margin: 0; accent-color: var(--mint-deep); }
-.connection-domain { display: block; margin-top: 3px; color: var(--stone); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: 500; overflow-wrap: anywhere; }
 .settings-form label:not(.checkbox-label):not(.interface-option):not(.theme-option), .settings-field { display: grid; align-content: start; gap: 7px; min-width: 0; }
 .settings-select, .settings-input, .settings-form textarea { width: 100%; height: var(--control-h-md); color: var(--slate); background-color: var(--surface); border: 1px solid var(--hairline); border-radius: 5px; transition: border-color var(--motion); }
 .settings-select { padding-left: var(--pad-control-x); }

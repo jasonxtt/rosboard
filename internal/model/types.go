@@ -2,31 +2,6 @@ package model
 
 import "time"
 
-type DNSObservation struct {
-	DedupeKey    string    `json:"-"`
-	TraceID      string    `json:"traceId"`
-	ClientIP     string    `json:"clientIp"`
-	Domain       string    `json:"domain"`
-	AnswerIP     string    `json:"answerIp"`
-	QueryType    string    `json:"queryType"`
-	QueryTime    time.Time `json:"queryTime"`
-	TTL          int64     `json:"ttl"`
-	EffectiveTag string    `json:"effectiveTag,omitempty"`
-	IngestedAt   time.Time `json:"ingestedAt"`
-}
-
-type DNSFeature struct {
-	ClientIP     string    `json:"clientIp"`
-	Domain       string    `json:"domain"`
-	AnswerIP     string    `json:"answerIp"`
-	QueryType    string    `json:"queryType"`
-	FirstSeen    time.Time `json:"firstSeen"`
-	LastSeen     time.Time `json:"lastSeen"`
-	HitCount     int64     `json:"hitCount"`
-	LastTTL      int64     `json:"lastTtl"`
-	EffectiveTag string    `json:"effectiveTag,omitempty"`
-}
-
 type Overview struct {
 	RouterName               string                   `json:"routerName"`
 	Platform                 string                   `json:"platform"`
@@ -219,11 +194,6 @@ type TerminalScopeSummary struct {
 type TerminalConnection struct {
 	Key                string   `json:"key"`
 	Family             string   `json:"family"`
-	ApplicationID      string   `json:"applicationId,omitempty"`
-	Application        string   `json:"application"`
-	Service            string   `json:"service,omitempty"`
-	MatchedDomain      string   `json:"matchedDomain,omitempty"`
-	ApplicationSource  string   `json:"applicationSource,omitempty"`
 	Protocol           string   `json:"protocol"`
 	Line               string   `json:"line"`
 	SourceAddress      string   `json:"sourceAddress"`
@@ -251,18 +221,6 @@ type TerminalConnection struct {
 	EgressInterfaces   []string `json:"egressInterfaces"`
 	RouteMatchBasis    string   `json:"routeMatchBasis"`
 	RouteAttribution   string   `json:"routeAttribution"`
-	Estimated          bool     `json:"estimated"`
-}
-
-type TerminalFlowCategory struct {
-	Name               string  `json:"name"`
-	CurrentUploadBps   float64 `json:"currentUploadBps"`
-	CurrentDownloadBps float64 `json:"currentDownloadBps"`
-	TotalUploadBytes   int64   `json:"totalUploadBytes"`
-	TotalDownloadBytes int64   `json:"totalDownloadBytes"`
-	UploadPercent      float64 `json:"uploadPercent"`
-	DownloadPercent    float64 `json:"downloadPercent"`
-	Estimated          bool    `json:"estimated"`
 }
 
 type TerminalHistoryEntry struct {
@@ -279,14 +237,12 @@ type TerminalCapability struct {
 }
 
 type TerminalDetail struct {
-	Terminal        Terminal                          `json:"terminal"`
-	RatesUpdatedAt  time.Time                         `json:"ratesUpdatedAt"`
-	Connections     []TerminalConnection              `json:"connections"`
-	FlowCategories  []TerminalFlowCategory            `json:"flowCategories"`
-	History         []TerminalHistoryEntry            `json:"history"`
-	Capabilities    []TerminalCapability              `json:"capabilities"`
-	FamilySummaries map[string]Terminal               `json:"familySummaries"`
-	FamilyFlows     map[string][]TerminalFlowCategory `json:"familyFlows"`
+	Terminal        Terminal               `json:"terminal"`
+	RatesUpdatedAt  time.Time              `json:"ratesUpdatedAt"`
+	Connections     []TerminalConnection   `json:"connections"`
+	History         []TerminalHistoryEntry `json:"history"`
+	Capabilities    []TerminalCapability   `json:"capabilities"`
+	FamilySummaries map[string]Terminal    `json:"familySummaries"`
 }
 
 type CapabilityNote struct {
@@ -294,29 +250,6 @@ type CapabilityNote struct {
 	Item    string `json:"item"`
 	Status  string `json:"status"`
 	Details string `json:"details"`
-}
-
-type ProtocolStat struct {
-	Name          string  `json:"name"`
-	ApplicationID string  `json:"applicationId,omitempty"`
-	Service       string  `json:"service,omitempty"`
-	Kind          string  `json:"kind"`
-	Connections   int     `json:"connections"`
-	UploadBps     float64 `json:"uploadBps"`
-	DownloadBps   float64 `json:"downloadBps"`
-	UploadBytes   int64   `json:"uploadBytes"`
-	DownloadBytes int64   `json:"downloadBytes"`
-	Estimated     bool    `json:"estimated"`
-	Source        string  `json:"source,omitempty"`
-}
-
-type ProtocolHistorySample struct {
-	Timestamp   time.Time `json:"timestamp"`
-	Name        string    `json:"name"`
-	Kind        string    `json:"kind"`
-	Connections int       `json:"connections"`
-	UploadBps   float64   `json:"uploadBps"`
-	DownloadBps float64   `json:"downloadBps"`
 }
 
 type PolicyStat struct {
@@ -399,7 +332,6 @@ type DashboardSnapshot struct {
 	TerminalScope          TerminalScope                   `json:"terminalScope"`
 	TrafficScope           TrafficScope                    `json:"trafficScope"`
 	Capabilities           []CapabilityNote                `json:"capabilities"`
-	Protocols              []ProtocolStat                  `json:"protocols"`
 	Policies               []PolicyStat                    `json:"policies"`
 	Routes                 []RouteStat                     `json:"routes"`
 	DHCP                   DHCPStat                        `json:"dhcp"`

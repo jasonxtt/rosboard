@@ -1,1 +1,0 @@
-import{t as e}from"./jsx-runtime-DMMbr7rT.js";var t=e();function n({checked:e,onChange:n,disabled:r=!1,label:i}){return(0,t.jsx)(`button`,{type:`button`,role:`switch`,"aria-checked":e,"aria-label":i??(e?`已开启`:`已关闭`),className:`toggle${e?``:` toggle-off`}`,disabled:r,onClick:()=>n?.(!e)})}export{n as t};

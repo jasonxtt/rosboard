@@ -74,7 +74,6 @@ func TestBuildDiagnosticExportRedactsSensitiveValuesAndIncludesExpectedTree(t *t
 		"monitor/status.json",
 		"policy/status.json",
 		"access/status.json",
-		"recognition/mosdns.json",
 		"update/status.json",
 		"logs/recent.log",
 	}
@@ -178,7 +177,6 @@ func TestBuildDiagnosticExportRedactsNetworkAndIdentityPrivacy(t *testing.T) {
 		"monitor/status.json",
 		"policy/status.json",
 		"access/status.json",
-		"recognition/mosdns.json",
 		"update/status.json",
 		"logs/recent.log",
 	}), []byte("\n")))

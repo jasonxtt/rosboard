@@ -2,7 +2,7 @@
 
 # rosboard
 
-**面向 RouterOS 的一体化局域网管理面板：监控、应用识别、策略分流、访问控制，装进一个单文件 Go 程序。**
+**面向 RouterOS 的一体化局域网管理面板：监控、策略分流、访问控制，装进一个单文件 Go 程序。**
 
 [![Release](https://img.shields.io/github/v/release/jasonxtt/rosboard)](https://github.com/jasonxtt/rosboard/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -26,7 +26,6 @@ rosboard 把一台或多台 RouterOS 设备集中到一个适合局域网部署�
 - **策略路由分流** —— 「谁 → 访问什么 → 走哪条线路」可视化编辑，调和引擎自动下发 mangle / routing rule / DNS 等配置，支持 IPv4 / IPv6 双栈
 - **访问控制** —— 断网与目标屏蔽规则，支持每周定时时段（如「周一至周五 20:00–22:00 屏蔽 B 站」）
 - **目标库** —— 域名 / IP 列表一处维护、多处引用；内置常见应用预设（GitHub、Google、Telegram、YouTube…），支持远程订阅自动刷新
-- **应用识别** —— 按应用 / 协议统计流量构成，可对接 MosDNS 审计日志做域名归因（适配 FakeDNS 场景）
 - **双 UI 主题** —— Aurora 玻璃版与 Compact 紧凑版一键切换，响应式适配桌面与手机
 - **在线更新** —— 面板内检查 GitHub Release；supervisor 守护下自动备份、原子替换、健康验证，失败自动回滚
 
@@ -123,7 +122,6 @@ trusted_proxy_cidrs:
 flowchart LR
     Browser([浏览器]) -->|HTTP| rosboard
     rosboard -->|REST API| RouterOS[RouterOS 设备 ×N]
-    rosboard -->|审计日志| MosDNS[MosDNS]
     rosboard --> SQLite[(SQLite)]
 ```
 
