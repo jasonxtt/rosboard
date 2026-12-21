@@ -32,6 +32,10 @@ rosboard 把一台或多台 RouterOS 设备集中到一个适合局域网部署�
 
 ## 更多界面
 
+| 流量规则 | 容器管理 | 创建容器 |
+| --- | --- | --- |
+| <img src="docs/images/traffic-rules-aurora.png" alt="流量规则"> | <img src="docs/images/containers-aurora.png" alt="容器管理"> | <img src="docs/images/container-editor-aurora.png" alt="创建容器"> |
+
 | 终端监控 | 多设备仪表台 | 目标库 |
 | --- | --- | --- |
 | <img src="docs/images/terminals-aurora.png" alt="终端监控"> | <img src="docs/images/fleet-aurora.png" alt="多设备仪表台"> | <img src="docs/images/target-library-aurora.png" alt="目标库"> |
