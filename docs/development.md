@@ -6,7 +6,7 @@
 | --- | --- |
 | 后端 | Go、`net/http`、RouterOS REST API |
 | 数据 | SQLite（`modernc.org/sqlite`，无需 CGO） |
-| 前端 | React、TypeScript、Vite、ECharts |
+| 前端 | React、TypeScript、Vite、uPlot |
 | 交付 | 前端静态资源嵌入 Go 二进制，单进程运行 |
 
 ## 开发环境
@@ -74,7 +74,7 @@ internal/applicationpreset/ 内置应用预设目录
 internal/update/         在线更新与 supervisor 守护协议
 internal/store/          SQLite 持久化
 internal/ui/             嵌入 Go 二进制的前端构建产物
-web/                     React + TypeScript 前端源码（Aurora / Compact 双 UI）
+web/                     React + TypeScript 前端源码（Aurora UI）
 ```
 
 ## 发布

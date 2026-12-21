@@ -26,7 +26,7 @@ rosboard 把一台或多台 RouterOS 设备集中到一个适合局域网部署�
 - **策略路由分流** —— 「谁 → 访问什么 → 走哪条线路」可视化编辑，调和引擎自动下发 mangle / routing rule / DNS 等配置，支持 IPv4 / IPv6 双栈
 - **访问控制** —— 断网与目标屏蔽规则，支持每周定时时段（如「周一至周五 20:00–22:00 屏蔽 B 站」）
 - **目标库** —— 域名 / IP 列表一处维护、多处引用；内置常见应用预设（GitHub、Google、Telegram、YouTube…），支持远程订阅自动刷新
-- **双 UI 主题** —— Aurora 玻璃版与 Compact 紧凑版一键切换，响应式适配桌面与手机
+- **响应式界面** —— Aurora 玻璃拟态 UI，支持浅色 / 深色主题切换，响应式适配桌面与手机
 - **在线更新** —— 面板内检查 GitHub Release；supervisor 守护下自动备份、原子替换、健康验证，失败自动回滚
 
 ## 更多界面
@@ -38,10 +38,6 @@ rosboard 把一台或多台 RouterOS 设备集中到一个适合局域网部署�
 | 终端监控 | 多设备仪表台 |
 | --- | --- |
 | <img src="docs/images/terminals-aurora.png" alt="终端监控"> | <img src="docs/images/fleet-aurora.png" alt="多设备仪表台"> |
-
-| Compact 紧凑版 · 仪表台 | Compact 紧凑版 · 系统概览 |
-| --- | --- |
-| <img src="docs/images/fleet-compact.jpg" alt="Compact 仪表台"> | <img src="docs/images/overview-compact.jpg" alt="Compact 系统概览"> |
 
 ## 快速开始
 
@@ -136,7 +132,7 @@ rosboard 按周期从 RouterOS 采集运行状态；策略路由与访问控制�
 | [部署与更新](docs/deployment.md) | systemd 部署、supervisor 守护、在线更新原理、发布产物 |
 | [Docker 部署](docs/docker.md) | 镜像与标签、网络模式、卷布局、升级方式 |
 | [安全说明](docs/security.md) | 安全模型、密码重置、完全重新初始化 |
-| [开发指南](docs/development.md) | 开发环境、测试与构建、项目结构、双 UI |
+| [开发指南](docs/development.md) | 开发环境、测试与构建、项目结构 |
 
 ## 安全说明
 

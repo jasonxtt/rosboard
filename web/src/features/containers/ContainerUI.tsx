@@ -57,7 +57,7 @@ export function ContainerTable({ children }: { children: ReactNode }) {
 }
 
 /** Floating panel host: shells provide their popover layer; the fallback
- * keeps the panel inline (Compact document flow). */
+ * keeps the panel inline in document flow. */
 export function ContainerFloat({ anchor, onClose, children }: ContainerFloatProps) {
   const { Float } = useContext(Presentation)
   if (Float) return <Float anchor={anchor} onClose={onClose}>{children}</Float>
@@ -65,7 +65,7 @@ export function ContainerFloat({ anchor, onClose, children }: ContainerFloatProp
 }
 
 /** Modal dialog host: shells provide their dialog layer; the fallback uses
- * the native top-layer <dialog> (Compact). */
+ * the native top-layer <dialog>. */
 export function ContainerDialog(props: ContainerDialogProps) {
   const { Dialog } = useContext(Presentation)
   if (Dialog) return <Dialog {...props} />
