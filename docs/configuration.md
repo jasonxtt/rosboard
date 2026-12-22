@@ -18,10 +18,16 @@
 | `trusted_proxy_cidrs` | HTTPS 反向代理信任开关；`true` 信任所有代理来源，或填写 CIDR 列表进行来源限制；仅启动配置可设置 |
 | `devices[].id` | 设备稳定标识；创建后不应修改 |
 | `devices[].name` | 面板中显示的设备名称 |
-| `devices[].enabled` | 是否在后台持续采集该设备 |
-| `devices[].routeros.*` | 每台设备的 REST 地址、账号、密码、采集接口和终端网段 |
+| `devices[].enabled` | 是否启用该设备；关闭后既不采集状态，也不能管理流量规则和容器 |
+| `devices[].monitoring_enabled` | 是否在后台采集状态；`false` 为「仅管理模式」，流量规则、目标库和容器管理仍可使用。旧配置缺省时等同 `enabled` |
+| `devices[].routeros.*` | 每台设备的 REST 地址、账号、密码 |
+| `devices[].routeros.traffic_scope` / `terminal_scope` | 流量采集接口与终端范围覆盖（强制纳入 / 排除接口或 CIDR）；留空时自动识别 |
+| `devices[].container_ssh_port` | 容器镜像 SFTP 传输使用的 SSH 端口，默认 `22` |
+| `devices[].container_ssh_host_key` | 首次镜像传输时自动记录的路由器 SSH 主机密钥；之后密钥变化会被拒绝 |
+| `devices[].container_transfer` | 可选的专用镜像传输账号（`username` / `password` / `host_key` / `port`）；不填则复用连接账号 |
+| `download_proxy_url` | 共享下载代理，用于容器镜像拉取和在线更新下载；在「面板设置 → 维护设置」中配置，支持 HTTP、HTTPS、SOCKS5 |
 
-设备由面板在连接测试通过后写入配置文件；每台设备至少需要一个采集接口和一个 IPv4/IPv6 本地 CIDR。支持 `ROSBOARD_LISTEN_ADDRESS`、`ROSBOARD_PORT` 和 `ROSBOARD_DATA_DIR` 环境变量覆盖（`ROSBOARD_PORT` 只写端口号，如 `9090`；同时设置时 `ROSBOARD_LISTEN_ADDRESS` 优先）。自动创建与后续更新的配置文件权限均为 `0600`。
+设备由面板在连接测试通过后写入配置文件，流量采集接口和终端网段默认自动识别，只在识别结果不符合实际拓扑时才需要在设备设置中覆盖。在面板里修改设备、采集范围等设置会热加载生效，一般不需要重启进程。支持 `ROSBOARD_LISTEN_ADDRESS`、`ROSBOARD_PORT` 和 `ROSBOARD_DATA_DIR` 环境变量覆盖（`ROSBOARD_PORT` 只写端口号，如 `9090`；同时设置时 `ROSBOARD_LISTEN_ADDRESS` 优先）。自动创建与后续更新的配置文件权限均为 `0600`。
 
 ## HTTPS reverse proxy
 
@@ -61,7 +67,7 @@ because the API sees the proxy as the direct network peer. After editing the
 file, restart rosboard; no 443 listener or certificate is required in
 rosboard itself.
 
-策略路由规则、访问控制规则和目标库**不写在 YAML 中**，而是保存在 SQLite 并由调和引擎下发到 RouterOS。
+流量规则、目标库和容器操作记录**不写在 YAML 中**，而是保存在 SQLite；流量规则由调和引擎下发到 RouterOS。
 
 ## 采集与页面刷新
 

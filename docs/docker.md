@@ -4,8 +4,8 @@
 
 ## 镜像与标签
 
-- `jasonxtt/rosboard:v0.2.5`（与 GitHub Release / 二进制包版本一致）
-- `jasonxtt/rosboard:0.2.5`
+- `jasonxtt/rosboard:v0.6.0`（与 GitHub Release / 二进制包版本一致）
+- `jasonxtt/rosboard:0.6.0`
 - `jasonxtt/rosboard:latest`
 
 ## 快速开始（推荐：宿主网络）
@@ -70,11 +70,11 @@ docker compose pull && docker compose up -d
 
 配置和业务数据都在卷里，容器重建后直接恢复。
 
-> **不可逆清理与回退说明**：移除 MosDNS 应用识别与协议分析功能后的版本在首次打开主库和各设备 SQLite 数据库时，会自动删除已退役的四张旧表（`dns_observations`、`dns_features`、`mosdns_state`、`protocol_samples`），并在后续保存配置时移除旧的 `protocol_analysis` / `feature_library` / `mosdns` 字段（监控、终端、策略路由、访问控制与容器数据正常保留）。该清理**不可逆**——仅将镜像切回旧版本不会恢复旧识别记录或协议历史；如需完整回退到旧版本，必须在切回旧镜像前同时恢复升级前备份的配置与数据卷。
+> **不可逆清理与回退说明**：v0.6.0 移除了 MosDNS 应用识别与协议分析功能，首次打开主库和各设备 SQLite 数据库时，会自动删除已退役的四张旧表（`dns_observations`、`dns_features`、`mosdns_state`、`protocol_samples`），并在后续保存配置时移除旧的 `protocol_analysis` / `feature_library` / `mosdns` 字段（监控、终端、流量规则与容器数据正常保留）。该清理**不可逆**——仅将镜像切回旧版本不会恢复旧识别记录或协议历史；如需完整回退到旧版本，必须在切回旧镜像前同时恢复升级前备份的配置与数据卷。
 
 ## 进程重启语义
 
-保存设备、修改关键配置后，程序会**主动优雅退出再启动**（systemd 部署下由 systemd 拉起）。镜像内的 entrypoint 会在容器里自动把进程拉起来，即使 `docker run` 时忘了 `--restart` 也能自愈；进程异常崩溃（非 0 退出）时 entrypoint 不做循环，交给 Docker 的重启策略处理。
+保存设备、修改采集设置等操作会热加载生效，通常不会重启进程；只有热加载失败时，程序才会**主动优雅退出再启动**（systemd 部署下由 systemd 拉起）。镜像内的 entrypoint 会在容器里自动把进程拉起来，即使 `docker run` 时忘了 `--restart` 也能自愈；进程异常崩溃（非 0 退出）时 entrypoint 不做循环，交给 Docker 的重启策略处理。
 
 因此**仍建议**始终带上 `--restart unless-stopped`（compose 示例已带）：它额外覆盖崩溃自愈、Docker 守护进程重启后自动拉起这两种 entrypoint 兜不住的情况。
 
@@ -97,7 +97,7 @@ docker logs -f rosboard
 
 ```bash
 docker buildx build --platform linux/amd64 \
-  --build-arg VERSION=0.2.5-local --build-arg COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg VERSION=0.6.0-local --build-arg COMMIT=$(git rev-parse --short HEAD) \
   --build-arg BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
   -t rosboard:local --load .
 ```
