@@ -120,6 +120,11 @@
   cursor: pointer;
   transition: background var(--motion-fast);
   max-width: 240px;
+  min-width: 0;
+}
+
+.topnav .nav-pop:has(.devpill) {
+  min-width: 0;
 }
 
 .devpill:hover {
@@ -148,6 +153,7 @@
 
 .devpill .devpill-state {
   opacity: 0.85;
+  white-space: nowrap;
 }
 
 /* refresh control */
@@ -331,6 +337,18 @@
   gap: 2px;
 }
 
+/* one row: the logo stays, the device pill takes the remaining width */
+@media (max-width: 1023px) {
+  .brand {
+    display: none;
+  }
+
+  .pill-nav > button,
+  .pill-nav > .nav-pop > button {
+    padding-inline: 10px;
+  }
+}
+
 @media (max-width: 767px) {
   .shell {
     padding: 14px 14px 110px;
@@ -345,15 +363,6 @@
   .topnav {
     top: 8px;
     margin-bottom: var(--space-4);
-  }
-
-  /* one row: the logo stays, the device pill takes the remaining width */
-  .brand {
-    display: none;
-  }
-
-  .topnav .nav-pop:has(.devpill) {
-    min-width: 0;
   }
 
   /* §11: backdrop-filter only on the top and bottom bars */
