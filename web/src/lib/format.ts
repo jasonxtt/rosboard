@@ -44,12 +44,6 @@ export function formatBytes(bytes: number): string {
   return `${value} ${unit}`
 }
 
-/** bytes per second → 「数值 + B/s|KB/s|…」 */
-export function formatByteRate(bytesPerSecond: number): string {
-  const { value, unit } = splitBytes(bytesPerSecond)
-  return `${value} ${unit}/s`
-}
-
 /** 0..100 → 「34%」; non-finite input renders as 0%. */
 export function formatPercent(percent: number): string {
   const safe = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0

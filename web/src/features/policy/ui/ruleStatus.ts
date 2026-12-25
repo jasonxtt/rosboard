@@ -4,22 +4,10 @@ import type { Egress, RoutingRule } from '../canonical.ts'
 export type RoutingRuleStatus = { tone: 'ok' | 'warn' | 'err' | 'neutral'; label: string }
 
 /**
- * Routing-rule display status. `desiredMismatch` is the page-level signal
- * from /api/policy-routing/overview `applied === false`: the global desired
- * revision has not landed on RouterOS, so no rule may claim 已应用 — even
- * when its own egress is applied (e.g. a quick toggle whose auto-apply
- * failed after the desired state was saved).
+ * 统一流量规则状态（支持 egress / direct / block 以及后端评估的 status / issues）。
+ * `desiredMismatch`: the desired revision has not landed on RouterOS yet, so no
+ * rule may claim 已应用, even when its own egress is applied.
  */
-export function routingRuleStatus(rule: RoutingRule, egress: Egress | undefined, desiredMismatch: boolean): RoutingRuleStatus {
-  if (!rule.enabled) return { tone: 'neutral', label: '已停用' }
-  if (!egress) return { tone: 'err', label: '出口缺失' }
-  if (egress.pendingDeletion) return { tone: 'warn', label: '出口待删除' }
-  if (!egress.enabled) return { tone: 'warn', label: '出口已停用' }
-  if (!egress.applied || desiredMismatch) return { tone: 'warn', label: '待应用' }
-  return { tone: 'ok', label: '已应用' }
-}
-
-/** 统一流量规则状态（支持 egress / direct / block 以及后端评估的 status / issues）。 */
 export function trafficRuleStatus(rule: RoutingRule, egress: Egress | undefined, desiredMismatch: boolean): RoutingRuleStatus {
   if (!rule.enabled) return { tone: 'neutral', label: '已停用' }
   if (rule.status === 'applying') return { tone: 'warn', label: '应用中' }

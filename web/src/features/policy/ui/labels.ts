@@ -39,30 +39,6 @@ export function scheduleLabel(schedule: string): string {
   }
 }
 
-export function failureModeLabel(mode: string): string {
-  switch (mode) {
-    case 'strict':
-      return '断线阻断'
-    case 'fallback':
-      return '回落 main 表'
-    case 'existing':
-      return '沿用现有规则'
-    default:
-      return '断线阻断'
-  }
-}
-
-export function natModeLabel(mode: string): string {
-  switch (mode) {
-    case 'none':
-      return '不建立 NAT'
-    case 'masquerade':
-      return 'masquerade'
-    default:
-      return '沿用现有'
-  }
-}
-
 export function jobPhaseLabel(job: PolicyJob): string {
   const labels: Record<string, string> = {
     queued: '排队中',

@@ -5,7 +5,7 @@ import React, { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   PANEL_PREFERENCES_KEY, REFRESH_KEY, THEME_KEY,
-  readPanelRecord, readRefreshPreference, readThemePreference, readSession, writeSession, removeSession,
+  readPanelRecord, readRefreshPreference, readThemePreference,
   resetSharedPanelPreferences, savePanelRecord,
 } from '../src/uiPreference.ts'
 
@@ -27,14 +27,11 @@ after(async () => { await act(async () => root.unmount()); dom.window.close() })
 
 test('denied storage does not block default preferences or reset', () => {
   Object.defineProperty(testWindow, 'localStorage', { configurable: true, get() { throw new Error('denied') } })
-  Object.defineProperty(testWindow, 'sessionStorage', { configurable: true, get() { throw new Error('denied') } })
   try {
-    assert.equal(readSession('test'), null)
-    assert.doesNotThrow(() => { writeSession('test', 'x'); removeSession('test') })
     assert.equal(readRefreshPreference(), 1000)
     assert.deepEqual(readPanelRecord(), {})
     assert.doesNotThrow(() => resetSharedPanelPreferences())
-  } finally { delete testWindow.localStorage; delete testWindow.sessionStorage }
+  } finally { delete testWindow.localStorage }
 })
 
 test('legacy stored preferences migrate and Aurora saves preserve compatible fields', () => {

@@ -119,6 +119,9 @@ export function useRealtimeOverview(deviceId: string, refreshMs: number, reloadN
   return usePolledData(useCallback(() => fetchRealtime(deviceId), [deviceId]), refreshMs, [deviceId, reloadNonce], Boolean(deviceId))
 }
 
+/** Longer windows average minutes per point, so polling them every second only repeats the same chart. */
+const CHART_POLL_FLOOR_MS: Record<ChartWindow, number> = { '5m': 0, '1h': 5_000, '6h': 15_000, '24h': 30_000 }
+
 /** GET /api/traffic-history?window= — switching window keeps the old samples until fresh ones land. */
 export function useTrafficHistory(
   deviceId: string,
@@ -129,7 +132,7 @@ export function useTrafficHistory(
 ): PolledData<TrafficHistory> {
   return usePolledData(
     useCallback(() => fetchTrafficHistory(deviceId, window), [deviceId, window]),
-    refreshMs,
+    refreshMs > 0 ? Math.max(refreshMs, CHART_POLL_FLOOR_MS[window]) : refreshMs,
     [deviceId, window, reloadNonce],
     Boolean(deviceId) && enabled,
   )

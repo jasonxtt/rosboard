@@ -7,7 +7,6 @@
 import { safeArray, safeBoolean, safeNumber, safeObject, safeString, safeStringArray } from './api.ts'
 
 export type TerminalFamily = 'all' | 'ipv4' | 'ipv6'
-export type ConnectionFamily = 'all' | 'ipv4' | 'ipv6'
 export type TerminalState = 'online' | 'inactive' | 'offline'
 export type ChartWindow = '5m' | '1h' | '6h' | '24h'
 
@@ -98,15 +97,6 @@ export type TerminalFamilyStats = {
   activeDownloadBytes: number
 }
 
-export type TerminalScopeSummary = {
-  deviceCount: number
-  connectionCount: number
-  currentUploadBps: number
-  currentDownloadBps: number
-  activeUploadBytes: number
-  activeDownloadBytes: number
-}
-
 export type Terminal = {
   id: string
   displayName: string
@@ -173,17 +163,6 @@ export type DHCPLeaseStat = {
 }
 export type DHCPStat = { servers: DHCPServerStat[]; pools: DHCPPoolStat[]; leases: DHCPLeaseStat[] }
 
-export type DashboardResponse = {
-  overview: Overview
-  interfaces: InterfaceStatus[]
-  terminals: Terminal[]
-  policies: PolicyStat[]
-  routes: RouteStat[]
-  dhcp: DHCPStat
-  alerts: AlertEvent[]
-  warnings: string[]
-}
-
 export type ShellSummary = {
   alerts: AlertEvent[]
   warnings: string[]
@@ -200,36 +179,6 @@ export type DeviceStatus = {
   routerName: string
   version: string
   updatedAt: string
-}
-
-export type FleetDevice = {
-  id: string
-  name: string
-  state: 'online' | 'offline' | string
-  alerting: boolean
-  error?: string
-  routerName: string
-  platform: string
-  boardName: string
-  version: string
-  address: string
-  cpuLoadPercent: number
-  memoryUsedPercent: number
-  uploadBps: number
-  downloadBps: number
-  terminalCount: number
-  terminalOnline: number
-  connectionCount: number
-  uptime: string
-  updatedAt: string
-}
-
-export type FleetOverview = {
-  totalDevices: number
-  onlineDevices: number
-  offlineDevices: number
-  alertDevices: number
-  devices: FleetDevice[]
 }
 
 /* ---------- parsers (unknown → typed) ---------- */
@@ -484,20 +433,6 @@ export function parseDHCPStat(value: unknown): DHCPStat {
   }
 }
 
-export function parseDashboard(value: unknown): DashboardResponse {
-  const o = safeObject(value)
-  return {
-    overview: parseOverview(o.overview),
-    interfaces: safeArray<unknown>(o.interfaces).map(parseInterfaceStatus),
-    terminals: safeArray<unknown>(o.terminals).map(parseTerminal),
-    policies: safeArray<unknown>(o.policies).map(parsePolicyStat),
-    routes: safeArray<unknown>(o.routes).map(parseRouteStat),
-    dhcp: parseDHCPStat(o.dhcp),
-    alerts: safeArray<unknown>(o.alerts).map(parseAlertEvent),
-    warnings: safeStringArray(o.warnings),
-  }
-}
-
 export function parseShellSummary(value: unknown): ShellSummary {
   const o = safeObject(value)
   return {
@@ -528,38 +463,3 @@ export function parseDevices(value: unknown): DeviceStatus[] {
   return safeArray<unknown>(safeObject(value).devices).map(parseDeviceStatus)
 }
 
-export function parseFleetDevice(value: unknown): FleetDevice {
-  const o = safeObject(value)
-  return {
-    id: safeString(o.id),
-    name: safeString(o.name),
-    state: safeString(o.state) || 'offline',
-    alerting: safeBoolean(o.alerting),
-    error: safeString(o.error) || undefined,
-    routerName: safeString(o.routerName),
-    platform: safeString(o.platform),
-    boardName: safeString(o.boardName),
-    version: safeString(o.version),
-    address: safeString(o.address),
-    cpuLoadPercent: safeNumber(o.cpuLoadPercent),
-    memoryUsedPercent: safeNumber(o.memoryUsedPercent),
-    uploadBps: safeNumber(o.uploadBps),
-    downloadBps: safeNumber(o.downloadBps),
-    terminalCount: safeNumber(o.terminalCount),
-    terminalOnline: safeNumber(o.terminalOnline),
-    connectionCount: safeNumber(o.connectionCount),
-    uptime: safeString(o.uptime),
-    updatedAt: safeString(o.updatedAt),
-  }
-}
-
-export function parseFleetOverview(value: unknown): FleetOverview {
-  const o = safeObject(value)
-  return {
-    totalDevices: safeNumber(o.totalDevices),
-    onlineDevices: safeNumber(o.onlineDevices),
-    offlineDevices: safeNumber(o.offlineDevices),
-    alertDevices: safeNumber(o.alertDevices),
-    devices: safeArray<unknown>(o.devices).map(parseFleetDevice),
-  }
-}

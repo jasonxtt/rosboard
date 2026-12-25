@@ -15,7 +15,6 @@ import { readPanelRecord, savePanelRecord, resetSharedPanelPreferences } from '.
 import { setTheme, THEME_STORAGE_KEY, type Theme } from '../../lib/theme'
 import type { RouterOSCleanup } from './api'
 
-export const PANEL_PREFERENCES_KEY = 'rosboard:panel-preferences'
 const PENDING_CLEANUP_KEY = 'rosboard:pending-routeros-cleanup'
 
 export type LandingView = View

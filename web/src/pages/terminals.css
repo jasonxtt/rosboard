@@ -37,12 +37,6 @@
   white-space: nowrap;
 }
 
-.terminal-custom-flag {
-  margin-left: 6px;
-  color: var(--accent);
-  font-size: var(--text-xs);
-}
-
 .terminal-address-stack {
   display: flex;
   flex-direction: column;
@@ -83,14 +77,6 @@
 }
 
 /* 备注: capped narrow column — wraps to the next line beyond ~6 chars */
-.terminal-remark {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
 
 .terminal-list-footer {
   display: flex;
@@ -160,15 +146,6 @@
 .detail-chip-label {
   font-style: normal;
   color: var(--ink-3);
-}
-
-.detail-remark {
-  flex-basis: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  margin-top: 2px;
 }
 
 .conntrack-note {
@@ -244,16 +221,6 @@
 
 /* ---------- metadata modal ---------- */
 
-.metadata-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.metadata-note {
-  font-size: var(--text-sm);
-}
-
 @media (max-width: 767px) {
   .detail-inline-meta {
     flex-basis: 100%;
@@ -303,16 +270,4 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
-}
-
-.terminal-remark-cell {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.terminal-remark-cell .terminal-remark {
-  flex: 1;
-  min-width: 0;
 }

@@ -427,16 +427,6 @@
 }
 
 /* ---------- page stub ---------- */
-.stub-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-2);
-}
-
-.stub-icon {
-  font-size: 28px;
-}
 
 .glass-skeleton {
   border-radius: var(--r-lg);

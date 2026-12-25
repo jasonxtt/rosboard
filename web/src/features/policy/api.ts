@@ -2,22 +2,16 @@
  * Supplementary typed client for the policy feature.
  *
  * canonical.ts is the preserved contract layer and stays untouched; this
- * module adds only the endpoints/fields it does not expose (overview meta,
- * job snapshots, egress state/delete, access-control sync + createdAt,
- * target-list nextRunAt/rules pagination). Components never fetch raw.
+ * module adds only the endpoints/fields it does not expose (job snapshots,
+ * egress state/delete, target-list nextRunAt/rules pagination). Components
+ * never fetch raw.
  */
 import {
   CanonicalPolicyError,
-  type AccessOverview,
-  type AccessRule,
-  type PolicyTerminal,
-  type Subject,
   type TargetList,
   type TargetListRule,
 } from './canonical.ts'
-import { alwaysAccessSchedule, normalizeAccessSchedule, type AccessTimeWindow, type AccessWeekday } from './schedule.ts'
-import { apiGet, safeArray, safeObject, scoped } from '../../lib/api.ts'
-import { parseInterfaceStatus } from '../../lib/types.ts'
+import { safeArray, scoped } from '../../lib/api.ts'
 
 export type PolicyJob = { warnings?: Array<{ code: string; reason: string }>; id: string; state: string; phase: string; progress: number; error?: string }
 
@@ -47,10 +41,6 @@ function numberValue(value: unknown): number {
 function booleanValue(value: unknown): boolean {
   return value === true
 }
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-}
-
 async function requestPolicy<T>(path: string, init: RequestInit | undefined, parse: (value: unknown) => T): Promise<T> {
   let response: Response
   try {
@@ -107,10 +97,6 @@ export function fetchAccessJob(deviceID: string, jobID: string) {
 
 /** Terminal states that end job polling (committed is the only success). */
 export const JOB_FAILED_STATES: ReadonlySet<string> = new Set(['failed', 'committed_partial', 'needs_decision', 'rolled_back', 'rollback_failed'])
-export function jobIsTerminal(state: string): boolean {
-  return state === 'committed' || JOB_FAILED_STATES.has(state)
-}
-
 /* ---------- policy-routing overview meta ---------- */
 
 export type PolicyOverviewMeta = {
@@ -123,10 +109,6 @@ export type PolicyOverviewMeta = {
   health: { state: string; driftState: string; mutationPaused: boolean; manualInterventionRequired: boolean; pauseReason: string }
   driftState: string
   applied: boolean
-}
-
-export function fetchPolicyOverviewMeta(deviceID: string): Promise<PolicyOverviewMeta> {
-  return requestPolicy(scoped('/api/policy-routing/overview', deviceID), { cache: 'no-store' }, parsePolicyOverviewMeta)
 }
 
 export function parsePolicyOverviewMeta(value: unknown): PolicyOverviewMeta {
@@ -185,136 +167,6 @@ export function deleteEgress(deviceID: string, id: string, revision: number) {
 }
 
 /* ---------- access control (detail incl. createdAt + sync) ---------- */
-
-export type AccessRuleDetail = AccessRule & { createdAt: string }
-export type AccessOverviewDetail = Omit<AccessOverview, 'device' | 'rules' | 'job' | 'state'> & {
-  device: { id: string; name: string; enabled: boolean; monitoringEnabled: boolean }
-  rules: AccessRuleDetail[]
-  job?: PolicyJob
-  state: { desiredRevision: number; appliedRevision: number; appliedAt: string }
-}
-
-function parseSubject(value: unknown): Subject {
-  const object = objectValue(value)
-  const rawMode = stringValue(object.mode)
-  const mode = rawMode === 'all' || rawMode === 'excluded' ? rawMode : 'selected'
-  return {
-    mode,
-    members: safeArray<unknown>(object.members).map((raw) => {
-      const member = objectValue(raw)
-      return {
-        terminalId: stringValue(member.terminalId),
-        binding: stringValue(member.binding) === 'fixed' ? ('fixed' as const) : ('auto' as const),
-        pinnedIpv4: stringArray(member.pinnedIpv4),
-        pinnedIpv6: stringArray(member.pinnedIpv6),
-      }
-    }),
-    prefixes: stringArray(object.prefixes),
-  }
-}
-
-function parseAccessSchedule(value: unknown) {
-  const object = objectValue(value)
-  const windows = safeArray<unknown>(object.windows).map((raw): AccessTimeWindow => {
-    const window = objectValue(raw)
-    return {
-      days: stringArray(window.days).filter((day): day is AccessWeekday => ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].includes(day)),
-      start: stringValue(window.start),
-      end: stringValue(window.end),
-    }
-  })
-  return normalizeAccessSchedule({ mode: stringValue(object.mode) === 'weekly' ? 'weekly' : 'always', windows })
-}
-
-function parseAccessRuleDetail(value: unknown): AccessRuleDetail {
-  const object = objectValue(value)
-  return {
-    id: stringValue(object.id),
-    name: stringValue(object.name),
-    subject: parseSubject(object.subject),
-    targetScope: stringValue(object.targetScope) === 'targets' ? 'targets' : 'internet',
-    targetListIds: stringArray(object.targetListIds),
-    schedule: object.schedule ? parseAccessSchedule(object.schedule) : alwaysAccessSchedule(),
-    enabled: booleanValue(object.enabled),
-    revision: numberValue(object.revision),
-    createdAt: stringValue(object.createdAt),
-    members: safeArray<unknown>(object.members).map((raw) => {
-      const member = objectValue(raw)
-      return {
-        terminalId: stringValue(member.terminalId),
-        binding: stringValue(member.binding) === 'fixed' ? ('fixed' as const) : ('auto' as const),
-        state: stringValue(member.state),
-        ipv4: stringArray(member.ipv4),
-        ipv6: stringArray(member.ipv6),
-        reason: stringValue(member.reason) || undefined,
-      }
-    }),
-    status: stringValue(object.status),
-    issues: stringArray(object.issues),
-  }
-}
-
-export function fetchAccessOverviewDetail(deviceID: string): Promise<AccessOverviewDetail> {
-  return requestPolicy(`/api/access-control/devices/${encodeURIComponent(deviceID)}`, { cache: 'no-store' }, (value) => {
-    const object = objectValue(value)
-    const state = objectValue(object.state)
-    const device = objectValue(object.device)
-    const deviceEnabled = booleanValue(device.enabled)
-    const monitoringEnabled = typeof device.monitoringEnabled === 'boolean' ? device.monitoringEnabled : deviceEnabled
-    return {
-      device: { id: stringValue(device.id), name: stringValue(device.name), enabled: deviceEnabled, monitoringEnabled },
-      rules: safeArray<unknown>(object.rules).map(parseAccessRuleDetail),
-      terminals: safeArray<unknown>(object.terminals).map((raw): PolicyTerminal => {
-        const terminal = objectValue(raw)
-        return {
-          id: stringValue(terminal.id),
-          displayName: stringValue(terminal.displayName),
-          macAddress: stringValue(terminal.macAddress),
-          ipv4: stringArray(terminal.ipv4),
-          ipv6: stringArray(terminal.ipv6),
-          routingIpv4: stringArray(terminal.routingIpv4),
-          routingIpv6: stringArray(terminal.routingIpv6),
-          autoEligible: booleanValue(terminal.autoEligible),
-        }
-      }),
-      targetLists: safeArray<unknown>(object.targetLists).map((raw): TargetList => {
-        const target = objectValue(raw)
-        const usage = objectValue(target.usage)
-        return {
-          id: stringValue(target.id),
-          name: stringValue(target.name),
-          kind: stringValue(target.kind) === 'ip' ? 'ip' : 'domain',
-          sourceType: stringValue(target.sourceType ?? target.type),
-          presetId: stringValue(target.presetId) || undefined,
-          url: stringValue(target.url) || undefined,
-          schedule: stringValue(target.schedule),
-          enabled: booleanValue(target.enabled),
-          activeVersionId: stringValue(target.activeVersionId),
-          pendingVersionId: stringValue(target.pendingVersionId) || undefined,
-          revision: numberValue(target.revision),
-          pendingDeletion: booleanValue(target.pendingDeletion),
-          counts: objectValue(target.counts) as Record<string, number>,
-          usage: { routingRuleCount: numberValue(usage.routingRuleCount), accessRuleCount: numberValue(usage.accessRuleCount) },
-          versions: safeArray<unknown>(target.versions).map((versionRaw) => {
-            const version = objectValue(versionRaw)
-            return { id: stringValue(version.id), state: stringValue(version.state), counts: objectValue(version.counts) as Record<string, number>, createdAt: stringValue(version.createdAt) }
-          }),
-        }
-      }),
-      state: { desiredRevision: numberValue(state.desiredRevision), appliedRevision: numberValue(state.appliedRevision), appliedAt: stringValue(state.appliedAt) },
-      job: object.job ? parsePolicyJob(object.job) : undefined,
-      boundary: stringValue(object.boundary),
-    }
-  })
-}
-
-/** POST /devices/{id}/sync — applies desired access state; may 422 with internetEgressCandidates. */
-export function syncAccessControl(deviceID: string, internetEgresses?: Record<string, string[]>) {
-  return requestPolicy(`/api/access-control/devices/${encodeURIComponent(deviceID)}/sync`, jsonInit('POST', internetEgresses ? { internetEgresses } : {}), (value) => {
-    const object = objectValue(value)
-    return { jobId: stringValue(object.jobId) || undefined, job: object.job ? { id: stringValue(objectValue(object.job).id) } : undefined }
-  })
-}
 
 /** Extract internetEgressCandidates from any policy-layer error (canonical or api). */
 export function internetEgressCandidatesOf(error: unknown): InternetEgressCandidates | null {
@@ -420,14 +272,3 @@ export function fetchTargetListRules(deviceID: string, id: string, options: { li
 
 /* ---------- interface live rates (for egress cards) ---------- */
 
-export type InterfaceRate = { downloadBps: number; uploadBps: number; running: boolean }
-
-export async function fetchInterfaceRates(deviceID: string): Promise<Map<string, InterfaceRate>> {
-  const payload = await apiGet(scoped('/api/interfaces', deviceID))
-  const rates = new Map<string, InterfaceRate>()
-  for (const raw of safeArray<unknown>(safeObject(payload).interfaces)) {
-    const status = parseInterfaceStatus(raw)
-    if (status.name) rates.set(status.name, { downloadBps: status.currentRxBps, uploadBps: status.currentTxBps, running: status.running })
-  }
-  return rates
-}

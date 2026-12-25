@@ -12,15 +12,6 @@ export function writeLocal(key: string, value: string): void {
 export function removeLocal(key: string): void {
   try { window.localStorage.removeItem(key) } catch { /* session-only */ }
 }
-export function readSession(key: string): string | null {
-  try { return window.sessionStorage.getItem(key) } catch { return null }
-}
-export function writeSession(key: string, value: string): void {
-  try { window.sessionStorage.setItem(key, value) } catch { /* session storage may be denied */ }
-}
-export function removeSession(key: string): void {
-  try { window.sessionStorage.removeItem(key) } catch { /* session-only */ }
-}
 export function readPanelRecord(): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(readLocal(PANEL_PREFERENCES_KEY) ?? '{}')

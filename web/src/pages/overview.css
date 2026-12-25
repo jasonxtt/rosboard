@@ -276,11 +276,6 @@
   min-width: 1000px;
 }
 
-.ov-rate-down {
-  color: var(--accent);
-}
-
-.ov-rate-down small,
 .ov-term-rate b small {
   color: inherit;
 }
