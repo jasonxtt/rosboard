@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { ApiError } from '../lib/api'
 import { formatClock } from '../lib/format'
-import { Badge, Button, CopyButton, Field, Input, Select, StatusDot, ToastHost } from '../ui'
+import { Badge, Button, CopyButton, Field, Icon, Input, Select, StatusDot, ToastHost } from '../ui'
 import {
   completeOnboardingSession,
   completeSetup,
@@ -51,7 +51,7 @@ function StepIndicator({ stage }: { stage: Stage }) {
       {STEPS.map((label, index) => (
         <li key={label} className={`setup-step${index === activeIndex ? ' on' : index < activeIndex ? ' done' : ''}`}>
           <span className="setup-step-n" aria-hidden="true">
-            {index < activeIndex ? '✓' : index + 1}
+            {index < activeIndex ? <Icon name="check" size={12} /> : index + 1}
           </span>
           {label}
         </li>
@@ -221,7 +221,7 @@ export default function RouterOSSetupPage({ onComplete }: { onComplete: () => vo
           <div className="setup-choice">
             <button type="button" className="setup-choice-card primary" onClick={() => setStage('form')}>
               <span className="choice-icon" aria-hidden="true">
-                🌐
+                <Icon name="router" size={18} />
               </span>
               <span className="choice-text">
                 <strong>添加 RouterOS 设备</strong>
@@ -233,7 +233,7 @@ export default function RouterOSSetupPage({ onComplete }: { onComplete: () => vo
             </button>
             <button type="button" className="setup-choice-card" disabled={busy === 'skip'} onClick={() => void skip()}>
               <span className="choice-icon" aria-hidden="true">
-                ⏭️
+                <Icon name="arrowRight" size={18} />
               </span>
               <span className="choice-text">
                 <strong>{busy === 'skip' ? '正在进入…' : hasDevices ? '进入面板' : '暂不添加，直接进入面板'}</strong>

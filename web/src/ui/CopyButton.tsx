@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import { useState } from 'react'
 import { toast } from './toastStore'
 
@@ -64,7 +65,7 @@ export function CopyButton({ text, label = '复制', className = '', showText = 
         }
       }}
     >
-      {showText ? (copied ? '已复制' : label) : copied ? '✓' : '⧉'}
+      {showText ? (copied ? '已复制' : label) : <Icon name={copied ? 'check' : 'copy'} />}
     </button>
   )
 }

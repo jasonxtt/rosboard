@@ -1,4 +1,4 @@
-import { Badge, Button, Modal, Toggle } from '../../ui'
+import { Badge, Button, Icon, Modal, Toggle } from '../../ui'
 import type { VerificationResult } from './api'
 import type { ScopeOverrideDraft } from './drafts'
 import { ScopeEditor } from './ScopeEditor'
@@ -181,7 +181,7 @@ export function VerificationDialog({
         {warnings.length ? (
           <div className="verify-warnings" role="status">
             {warnings.map((warning) => (
-              <p key={warning}>⚠ {warning}</p>
+              <p key={warning}><Icon name="alert" size={13} /> {warning}</p>
             ))}
           </div>
         ) : null}

@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import { TrafficChart } from '../charts/TrafficChart'
-import { formatBitRate, formatBytes, formatCount, formatRelativeTime, formatUptime, splitBitRate } from '../lib/format'
+import { describeSensor, formatBitRate, formatBytes, formatCount, formatRelativeTime, formatUptime, splitBitRate } from '../lib/format'
 import type { ChartWindow, InterfaceStatus, Overview, Terminal, TerminalState } from '../lib/types'
 import { useShell } from '../shell/useShell'
-import { Badge, Button, Card, DataTable, EmptyState, GaugeRing, Glass, SegTabs, Skeleton, StatusDot, type TableColumn } from '../ui'
+import { Badge, Button, Card, DataTable, EmptyState, GaugeRing, Glass, Icon, SegTabs, Skeleton, StatusDot, type IconName, type TableColumn } from '../ui'
 import {
   useInterfaceList,
   useRealtimeOverview,
@@ -47,16 +47,16 @@ function gaugeTone(percent: number): { from?: string; to?: string } {
 }
 
 /** Name heuristics → terminal icon (§9.1 active-terminal grid). */
-function terminalIcon(name: string): string {
+function terminalIcon(name: string): IconName {
   const text = name.toLowerCase()
-  if (/iphone|ipad|android|手机|平板/.test(text)) return '📱'
-  if (/macbook|laptop|thinkpad|notebook|笔记本/.test(text)) return '💻'
-  if (/tv|电视|盒子|box/.test(text)) return '📺'
-  if (/nas|synology|群晖|server|服务器|存储/.test(text)) return '🗄️'
-  if (/switch|ps5|ps4|xbox|game|游戏/.test(text)) return '🎮'
-  if (/bot|扫地|机器人|vacuum|homepod|音箱|摄像|camera/.test(text)) return '🤖'
-  if (/mac|pc|desktop|台式|电脑|imac|windows/.test(text)) return '🖥️'
-  return '🖥️'
+  if (/iphone|ipad|android|手机|平板/.test(text)) return 'phone'
+  if (/macbook|laptop|thinkpad|notebook|笔记本/.test(text)) return 'laptop'
+  if (/tv|电视|盒子|box/.test(text)) return 'tv'
+  if (/nas|synology|群晖|server|服务器|存储/.test(text)) return 'server'
+  if (/switch|ps5|ps4|xbox|game|游戏/.test(text)) return 'gamepad'
+  if (/bot|扫地|机器人|vacuum|homepod|音箱/.test(text)) return 'speaker'
+  if (/摄像|camera/.test(text)) return 'camera'
+  return 'desktop'
 }
 
 const TERMINAL_STATE_TONE: Record<TerminalState, 'ok' | 'warn' | 'neutral'> = {
@@ -180,6 +180,8 @@ function SidePanel({ overview, issueCount, collectSeconds }: { overview: Overvie
   const archParts = [overview.platform.trim(), overview.system.architectureName.trim()].filter(Boolean)
   const platformArch = archParts.filter((part, index) => index === 0 || part !== archParts[index - 1]).join(' · ')
   const trafficIf = overview.trafficInterfaces.join('、')
+  const temperature =
+    overview.healthSensors.find((sensor) => sensor.name === 'cpu-temperature') ?? overview.healthSensors.find((sensor) => sensor.name.includes('temperature'))
   const collectShort = `${collectSeconds ? `${collectSeconds}s` : '定时'} · ${formatRelativeTime(overview.updatedAt)}`
   return (
     <>
@@ -207,8 +209,8 @@ function SidePanel({ overview, issueCount, collectSeconds }: { overview: Overvie
             <b>{formatUptime(overview.uptime)}</b>
           </div>
           <div className="kv">
-            <span>健康监测</span>
-            <b className={overview.healthEnabled ? undefined : 'ov-warn-text'}>{overview.healthEnabled ? '已开启' : '未开启'}</b>
+            <span>{temperature ? describeSensor(temperature).label : '硬件温度'}</span>
+            <b>{temperature ? describeSensor(temperature).value : '无传感器'}</b>
           </div>
         </div>
         <div className="ov-meta-col">
@@ -247,7 +249,7 @@ function TerminalCard({ terminal, onOpen }: { terminal: Terminal; onOpen: () => 
   return (
     <Card className="ov-term" onClick={onOpen}>
       <span className="ov-term-av" aria-hidden="true">
-        {terminalIcon(name)}
+        <Icon name={terminalIcon(name)} size={18} />
       </span>
       <span className="ov-term-id">
         <b>
@@ -277,7 +279,7 @@ function TerminalCard({ terminal, onOpen }: { terminal: Terminal; onOpen: () => 
 const INTERFACE_STATE: Array<{ match: (row: InterfaceStatus) => boolean; tone: 'ok' | 'warn' | 'neutral'; label: string }> = [
   { match: (row) => row.running && !row.disabled, tone: 'ok', label: '在线' },
   { match: (row) => row.disabled, tone: 'neutral', label: '已禁用' },
-  { match: () => true, tone: 'warn', label: 'Down' },
+  { match: () => true, tone: 'warn', label: '未连接' },
 ]
 
 const RELATION_LABELS: Record<string, string> = {
@@ -435,7 +437,7 @@ export default function OverviewPage() {
         </header>
         <Card>
           <EmptyState
-            icon="🌐"
+            icon="router"
             title="还没有可用设备"
             description="添加一台 RouterOS 设备后，这里会展示它的实时概览。"
             actionLabel="去添加设备"
@@ -468,7 +470,7 @@ export default function OverviewPage() {
         <div className="ov-hero-grid">
           <div className="glass ov-hero">
             <EmptyState
-              icon="⚠️"
+              icon="alert"
               title="暂时无法读取设备状态"
               description={realtime.error ?? '设备可能离线，请稍后重试。'}
               actionLabel="重试"
@@ -519,7 +521,7 @@ export default function OverviewPage() {
         </div>
       ) : topTerminals.length === 0 ? (
         <Card>
-          <EmptyState icon="📡" title="暂无终端" description="还没有识别到任何终端，等待采集器完成一次扫描。" />
+          <EmptyState icon="router" title="暂无终端" description="还没有识别到任何终端，等待采集器完成一次扫描。" />
         </Card>
       ) : (
         <div className="ov-terms">

@@ -89,7 +89,6 @@ function DeepReportSection({ report }: { report: DeepDiagnosticReport }) {
     <section className="diagnostics-deep" aria-labelledby="diagnostics-deep-title">
       <div className="diagnostics-deep-header">
         <div>
-          <p className="diagnostics-eyebrow">DEEP SNAPSHOT</p>
           <h3 id="diagnostics-deep-title">全面体检</h3>
           <p>基于同一次只读 RouterOS 快照展示网络拓扑和策略入口推荐分析。</p>
         </div>
@@ -142,7 +141,6 @@ export function DiagnosticsPanel({ deviceId, deviceName }: { deviceId: string; d
     <section className="diagnostics-panel" aria-labelledby="diagnostics-title">
       <div className="diagnostics-header">
         <div>
-          <p className="diagnostics-eyebrow">QUICK HEALTH</p>
           <h2 id="diagnostics-title">系统诊断</h2>
           <p>{deviceName || deviceId} · 快速检查读取现有面板状态；全面体检和导出会执行只读 RouterOS 诊断。</p>
         </div>

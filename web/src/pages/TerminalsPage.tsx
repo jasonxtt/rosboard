@@ -140,7 +140,8 @@ export default function TerminalsPage() {
           <StatusDot tone={terminalStateTone(terminal.state)} />
           <span className="terminal-name-stack">
             <span className="terminal-display-name">{terminal.displayName || terminal.id}</span>
-            <small className="faint num">{terminal.macAddress || 'MAC 未知'}</small>
+            <small className="faint num terminal-mac">{terminal.macAddress || 'MAC 未知'}</small>
+            <small className="faint num terminal-inline-address">{terminalPrimaryAddress(terminal, family) || '-'}</small>
           </span>
           <QuickEdit
             scopedPath={scopedPath}
@@ -155,6 +156,7 @@ export default function TerminalsPage() {
     },
     {
       key: 'address',
+      className: 'mon-col-wide',
       title: sortHeader('IP 地址', 'address'),
       width: '17%',
       render: (terminal) => {
@@ -169,6 +171,7 @@ export default function TerminalsPage() {
     },
     {
       key: 'connections',
+      className: 'mon-col-wide',
       title: sortHeader('连接数', 'connections'),
       numeric: true,
       width: '7%',
@@ -196,6 +199,7 @@ export default function TerminalsPage() {
     },
     {
       key: 'totals',
+      className: 'mon-col-wide',
       title: (
         <span className="terminal-rate-head">
           <SortHeader label="累计 ↓" sortKey="totalDownload" activeKey={sort.key} direction={sort.direction} onSort={sort.toggle} />
@@ -216,6 +220,7 @@ export default function TerminalsPage() {
     },
     {
       key: 'state',
+      className: 'mon-col-wide',
       title: '状态',
       width: '9%',
       render: (terminal) => (
@@ -226,6 +231,7 @@ export default function TerminalsPage() {
     },
     {
       key: 'online',
+      className: 'mon-col-wide',
       title: sortHeader('在线时长', 'online'),
       numeric: true,
       width: '11%',
@@ -259,7 +265,7 @@ export default function TerminalsPage() {
         </Card>
       ) : error && !terminals ? (
         <Card>
-          <EmptyState icon="⚠️" title="终端列表读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="终端列表读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : (
         <Card className="terminal-list-card">

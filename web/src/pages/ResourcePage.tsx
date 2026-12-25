@@ -1,4 +1,4 @@
-import { formatBytes, formatPercent, formatUptime } from '../lib/format'
+import { describeSensor, formatBytes, formatPercent, formatUptime } from '../lib/format'
 import { useShell } from '../shell/useShell'
 import { Badge, Card, DataTable, EmptyState, GaugeRing, Skeleton, type TableColumn } from '../ui'
 import { fetchResourceOverview, type SystemResourceCPU, type SystemResourceHardware, type SystemResourceIRQ } from '../features/monitor-detail/api'
@@ -30,7 +30,7 @@ function HealthBadge({ percent }: { percent: number | null }) {
 }
 
 const CORE_COLUMNS: Array<TableColumn<SystemResourceCPU>> = [
-  { key: 'cpu', title: '核心', render: (core, index) => `CPU ${core.cpu || index}` },
+  { key: 'cpu', title: '核心', render: (core, index) => `核心 ${core.cpu.replace(/^cpu/, '') || index}` },
   {
     key: 'load',
     title: '总占用',
@@ -122,11 +122,6 @@ export default function ResourcePage() {
       <header className="page-head">
         <h1>资源监控</h1>
         <span className="page-sub">CPU、内存、存储与硬件资源明细</span>
-        {overview ? (
-          <Badge tone={overview.healthEnabled ? 'ok' : 'neutral'} dot={overview.healthEnabled}>
-            {overview.healthEnabled ? '健康监控已开启' : '健康监控未开启'}
-          </Badge>
-        ) : null}
       </header>
 
       {error && data ? <p className="mon-error-note">{error}（展示的是最近一次成功数据）</p> : null}
@@ -142,7 +137,7 @@ export default function ResourcePage() {
         </div>
       ) : error && !data ? (
         <Card>
-          <EmptyState icon="⚠️" title="资源数据读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="资源数据读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : overview && resource ? (
         <>
@@ -158,7 +153,7 @@ export default function ResourcePage() {
                 <div className="mon-kv-stack resource-cpu-kv">
                   <InfoRow label="CPU 型号" value={resource.cpu} />
                   <InfoRow label="核心数" value={resource.cpuCount} />
-                  <InfoRow label="频率" value={resource.cpuFrequency} />
+                  <InfoRow label="频率" value={/^\d+$/.test(resource.cpuFrequency) ? `${resource.cpuFrequency} MHz` : resource.cpuFrequency} />
                 </div>
               </div>
               <DataTable
@@ -170,7 +165,7 @@ export default function ResourcePage() {
               />
             </Card>
 
-            <Card title="内存" sub="RouterOS system resource" actions={<HealthBadge percent={overview.memoryUsedPercent} />}>
+            <Card title="内存" actions={<HealthBadge percent={overview.memoryUsedPercent} />}>
               <div className="resource-gauge-row">
                 <GaugeRing percent={overview.memoryUsedPercent} label="内存使用率" size={96} />
                 <div className="mon-kv-stack resource-gauge-kv">
@@ -181,7 +176,7 @@ export default function ResourcePage() {
               </div>
             </Card>
 
-            <Card title="存储" sub="RouterOS system resource" actions={<HealthBadge percent={overview.storageUsedPercent} />}>
+            <Card title="存储" actions={<HealthBadge percent={overview.storageUsedPercent} />}>
               <div className="resource-gauge-row">
                 <GaugeRing percent={overview.storageUsedPercent} label="存储使用率" size={96} from="var(--series-2)" to="var(--grad-line-from)" />
                 <div className="mon-kv-stack resource-gauge-kv">
@@ -193,7 +188,7 @@ export default function ResourcePage() {
               </div>
             </Card>
 
-            <Card title="系统信息" sub="RouterOS /system/resource" className="resource-card-system">
+            <Card title="系统信息" className="resource-card-system">
               <div className="mon-kv-stack">
                 <InfoRow label="平台" value={resource.platform} />
                 <InfoRow label="架构" value={resource.architectureName} />
@@ -202,11 +197,15 @@ export default function ResourcePage() {
                 <InfoRow label="编译时间" value={resource.buildTime} />
                 <InfoRow label="出厂软件" value={resource.factorySoftware} />
                 <InfoRow label="运行时间" value={formatUptime(resource.uptime || overview.uptime)} />
+                {overview.healthSensors.map((sensor) => {
+                  const { label, value } = describeSensor(sensor)
+                  return <InfoRow key={sensor.name} label={label} value={value} />
+                })}
               </div>
             </Card>
           </div>
 
-          <Card title="硬件" sub="RouterOS hardware 只读信息" actions={<Badge tone={resource.hardware.length ? 'ok' : 'neutral'}>{resource.hardware.length ? `${resource.hardware.length} 项` : '无数据'}</Badge>}>
+          <Card title="硬件" sub="PCI / USB 设备" actions={<Badge tone={resource.hardware.length ? 'ok' : 'neutral'}>{resource.hardware.length ? `${resource.hardware.length} 项` : '无数据'}</Badge>}>
             <DataTable ariaLabel="硬件列表" columns={HARDWARE_COLUMNS} rows={resource.hardware} rowKey={(item) => `${item.name}-${item.location}-${item.type}`} emptyTitle="暂无硬件数据" />
           </Card>
 

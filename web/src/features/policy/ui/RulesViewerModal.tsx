@@ -93,7 +93,7 @@ export function RulesViewerModal({ deviceID, target, onClose }: RulesViewerModal
           </table>
         </div>
       ) : (
-        <EmptyState icon="🎯" title={query ? '没有匹配的规则' : '此目标库暂无规则内容'} description={query ? '换个关键词试试。' : '目标库内容会在创建或刷新后填充。'} />
+        <EmptyState icon="target" title={query ? '没有匹配的规则' : '此目标库暂无规则内容'} description={query ? '换个关键词试试。' : '目标库内容会在创建或刷新后填充。'} />
       )}
       {nextCursor && !loading ? (
         <div className="pol-rules-more">

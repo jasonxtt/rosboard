@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { formatBytes, formatCount } from '../lib/format'
+import { formatBytes, formatCount, formatQueueRate } from '../lib/format'
 import type { PolicyStat } from '../lib/types'
 import { useShell } from '../shell/useShell'
 import { Badge, Card, DataTable, EmptyState, Skeleton, type TableColumn } from '../ui'
@@ -19,7 +19,7 @@ const COLUMNS: Array<TableColumn<PolicyStat>> = [
   { key: 'name', title: '名称', render: (item) => <strong>{item.name || '-'}</strong> },
   { key: 'target', title: '目标 / 动作', render: (item) => <span className="num">{item.target || '-'}</span> },
   { key: 'mark', title: '标记', render: (item) => (item.mark ? <Badge tone="accent">{item.mark}</Badge> : '-') },
-  { key: 'rate', title: '当前速率', numeric: true, render: (item) => <span className="num">{item.rate || '-'}</span> },
+  { key: 'rate', title: '当前速率', numeric: true, render: (item) => <span className="num">{formatQueueRate(item.rate)}</span> },
   { key: 'bytes', title: '累计流量', numeric: true, render: (item) => <span className="num">{formatBytes(item.bytes)}</span> },
   { key: 'packets', title: '包数', numeric: true, render: (item) => <span className="num">{formatCount(item.packets)}</span> },
   {
@@ -65,12 +65,12 @@ export default function PoliciesPage() {
         </Card>
       ) : error && !policies ? (
         <Card>
-          <EmptyState icon="⚠️" title="策略统计读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="策略统计读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : groups.length === 0 ? (
         <Card>
           <EmptyState
-            icon="🧷"
+            icon="layers"
             title="没有可展示的 RouterOS 策略计数器"
             description="当 RouterOS 上存在 simple queue、queue tree，或带计数 / 路由标记的 mangle 规则时，这里会展示它们的实时速率、累计流量与包数。本页只读，策略配置请前往「流量规则」。"
           />

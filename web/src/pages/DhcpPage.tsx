@@ -33,10 +33,11 @@ export default function DhcpPage() {
 
   const columns: Array<TableColumn<DHCPLeaseStat>> = [
     { key: 'address', title: '地址', render: (lease) => <span className="num">{lease.address || '-'}</span> },
-    { key: 'mac', title: 'MAC', render: (lease) => <span className="num">{lease.macAddress || '-'}</span> },
+    { key: 'mac', className: 'mon-col-wide', title: 'MAC', render: (lease) => <span className="num">{lease.macAddress || '-'}</span> },
     { key: 'hostName', title: '主机名', render: (lease) => lease.hostName || '-' },
     {
       key: 'comment',
+      className: 'mon-col-wide',
       title: '备注',
       render: (lease) => (
         <span className="dhcp-comment" title={lease.comment || undefined}>
@@ -44,7 +45,7 @@ export default function DhcpPage() {
         </span>
       ),
     },
-    { key: 'server', title: 'Server', render: (lease) => lease.server || '-' },
+    { key: 'server', className: 'mon-col-wide', title: 'Server', render: (lease) => lease.server || '-' },
     {
       key: 'status',
       title: '状态',
@@ -61,12 +62,14 @@ export default function DhcpPage() {
     },
     {
       key: 'lastSeen',
+      className: 'mon-col-wide',
       title: '最后活跃',
       numeric: true,
       render: (lease) => <span className="num">{lease.lastSeen > 0 ? `${formatDuration(lease.lastSeen)}前` : '刚刚'}</span>,
     },
     {
       key: 'kind',
+      className: 'mon-col-wide',
       title: '类型',
       render: (lease) => (
         <span className="dhcp-kind-cell">
@@ -94,11 +97,11 @@ export default function DhcpPage() {
         </Card>
       ) : error && !dhcp ? (
         <Card>
-          <EmptyState icon="⚠️" title="DHCP 数据读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="DHCP 数据读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : !hasAny ? (
         <Card>
-          <EmptyState icon="🧾" title="未启用 DHCP Server 或接口无权限" description="当 RouterOS 上配置了 DHCP Server 并产生租约后，这里会展示地址池使用率与租约明细。" />
+          <EmptyState icon="list" title="未启用 DHCP Server 或接口无权限" description="当 RouterOS 上配置了 DHCP Server 并产生租约后，这里会展示地址池使用率与租约明细。" />
         </Card>
       ) : dhcp ? (
         <>

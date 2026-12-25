@@ -1,3 +1,4 @@
+import { Icon } from '../../../ui/Icon'
 import { useState, type ReactNode } from 'react'
 import { Textarea } from '../../../ui/inputs'
 import { Notice } from './Notice'
@@ -145,7 +146,7 @@ function FoldedChoices<T extends { name: string; recommended?: boolean }>({ item
     {primary.map(render)}
     {extras.length ? <>
       {primary.length ? <button type="button" className="pol-more-toggle" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
-        <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>其他{noun}（{extras.length}）
+        <Icon name="chevronDown" size={14} className={expanded ? 'icon-flip' : undefined} />其他{noun}（{extras.length}）
       </button> : null}
       {expanded ? extras.map(render) : null}
     </> : null}

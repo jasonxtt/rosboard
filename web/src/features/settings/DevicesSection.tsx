@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Card, EmptyState, Field, Input, Modal, toast } from '../../ui'
+import { Button, Card, EmptyState, Field, Icon, Input, Modal, toast } from '../../ui'
 import { errorMessage } from '../../lib/api'
 import { useShell } from '../../shell/useShell'
 import { deleteDevice, reorderDevices, updateDevice, type MutationResult, type RouterOSCleanup, type SettingsDevice, type SettingsResponse } from './api'
@@ -195,14 +195,14 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
         <div className="add-choice-grid">
           <button type="button" className="add-choice" onClick={() => setMode({ kind: 'quick' })}>
             <span className="add-choice-icon" aria-hidden="true">
-              ⚡
+              <Icon name="zap" size={18} />
             </span>
             <strong>快速接入（推荐）</strong>
             <small>生成一段脚本，在 RouterOS 执行后自动创建受限账号并完成接入，无需手动填写密码。</small>
           </button>
           <button type="button" className="add-choice" onClick={() => setMode({ kind: 'manual' })}>
             <span className="add-choice-icon" aria-hidden="true">
-              ✎
+              <Icon name="edit" size={18} />
             </span>
             <strong>手动添加</strong>
             <small>使用已有的 RouterOS REST 账号；保存前自动检测连接与 LAN/WAN 范围。</small>
@@ -243,7 +243,7 @@ export function DevicesSection({ settings, restartGate, onChanged }: DevicesSect
         </>
       ) : (
         <EmptyState
-          icon="📡"
+          icon="router"
           title="尚未添加 RouterOS 设备"
           description="支持脚本快速接入或手动填写账号，保存前自动检测连接与范围。"
           actionLabel="添加 RouterOS 设备"

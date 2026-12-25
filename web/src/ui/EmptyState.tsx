@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react'
 import { Button } from './Button'
+import { Icon, type IconName } from './Icon'
 
 type EmptyStateProps = {
-  icon?: ReactNode
+  icon?: IconName
   title: string
   description?: string
   actionLabel?: string
@@ -10,11 +10,11 @@ type EmptyStateProps = {
 }
 
 /** Empty state: icon + one-line explanation + one primary action (§7). */
-export function EmptyState({ icon = '◌', title, description, actionLabel, onAction }: EmptyStateProps) {
+export function EmptyState({ icon = 'layers', title, description, actionLabel, onAction }: EmptyStateProps) {
   return (
     <div className="empty-state">
       <span className="empty-icon" aria-hidden="true">
-        {icon}
+        <Icon name={icon} size={28} />
       </span>
       <strong>{title}</strong>
       {description ? <p>{description}</p> : null}

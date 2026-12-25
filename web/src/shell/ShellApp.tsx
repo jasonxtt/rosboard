@@ -50,7 +50,7 @@ function ManagementOnlyNotice({ deviceName, view, navigate }: { deviceName: stri
       </header>
       <Card>
         <EmptyState
-          icon="🛠"
+          icon="wrench"
           title={`「${deviceName}」未开启状态采集`}
           description="当前设备处于仅管理模式，不会进行后台实时监控轮询；你可以直接进行容器管理、流量规则或目标库设置，或前往设备管理开启状态采集。"
           actionLabel="去设备管理开启采集"

@@ -14,8 +14,8 @@
 
   /* ink */
   --ink: #eef2ff;
-  --ink-2: rgba(226, 232, 255, 0.62);
-  --ink-3: rgba(226, 232, 255, 0.38);
+  --ink-2: rgba(226, 232, 255, 0.72);
+  --ink-3: rgba(226, 232, 255, 0.54);
 
   /* glass material */
   --glass: rgba(255, 255, 255, 0.055);
@@ -56,6 +56,7 @@
   /* elevation */
   --shadow-card: 0 8px 40px rgba(0, 0, 0, 0.25);
   --shadow-pop: 0 16px 56px rgba(0, 0, 0, 0.42);
+  --shadow-chip: 0 2px 12px rgba(0, 0, 0, 0.25);
   --overlay: rgba(5, 6, 16, 0.55);
 
   /* chart series (uPlot reads these via getComputedStyle) */
@@ -79,8 +80,8 @@
   --bg-aurora-3: rgba(168, 85, 247, 0.07);
 
   --ink: #171a2b;
-  --ink-2: rgba(23, 26, 43, 0.62);
-  --ink-3: rgba(23, 26, 43, 0.4);
+  --ink-2: rgba(23, 26, 43, 0.74);
+  --ink-3: rgba(23, 26, 43, 0.63);
 
   /* glass degrades to a translucent white card; shadow carries depth */
   --glass: rgba(255, 255, 255, 0.72);
@@ -117,6 +118,7 @@
 
   --shadow-card: 0 2px 6px rgba(30, 35, 80, 0.06), 0 12px 32px rgba(30, 35, 80, 0.08);
   --shadow-pop: 0 16px 48px rgba(30, 35, 80, 0.16);
+  --shadow-chip: 0 1px 5px rgba(30, 35, 80, 0.16);
   --overlay: rgba(23, 26, 43, 0.32);
 
   --series-1: #0891b2;

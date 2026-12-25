@@ -329,7 +329,10 @@
   .ov-hero-window {
     margin-left: 0;
     width: 100%;
-    justify-content: flex-end;
+  }
+
+  .ov-hero-window button {
+    flex: 1;
   }
 
   .ov-big {

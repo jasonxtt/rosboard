@@ -103,7 +103,7 @@
 .pill-nav > .nav-pop > button.on {
   background: var(--glass-2);
   color: var(--ink);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-chip);
 }
 
 /* device pill */
@@ -140,14 +140,14 @@
   white-space: nowrap;
 }
 
-.devpill .devpill-state {
-  color: var(--ok);
-  opacity: 0.85;
+.devpill-offline {
+  background: var(--err-soft);
+  border-color: var(--err-soft);
+  color: var(--err);
 }
 
-.devpill .devpill-chevron {
-  font-size: 10px;
-  opacity: 0.7;
+.devpill .devpill-state {
+  opacity: 0.85;
 }
 
 /* refresh control */
@@ -202,11 +202,6 @@
 }
 
 /* ---------- grouped nav flyout (mega popover) ---------- */
-.nav-chevron {
-  font-size: 10px;
-  opacity: 0.7;
-}
-
 .nav-mega {
   display: grid;
   grid-template-columns: 1fr;
@@ -292,7 +287,7 @@
   gap: var(--space-2);
   width: 100%;
   text-align: left;
-  background: var(--warn-soft);
+  background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--glass-float);
   border: 1px solid var(--warn-soft);
   color: var(--warn);
   border-radius: var(--r-md);
@@ -302,8 +297,14 @@
   cursor: pointer;
 }
 
+.warnbar-err {
+  background: linear-gradient(var(--err-soft), var(--err-soft)), var(--glass-float);
+  border-color: var(--err-soft);
+  color: var(--err);
+}
+
 .warnbar-icon {
-  flex: none;
+  margin-top: 1px;
 }
 
 .warnbar-text {
@@ -344,11 +345,15 @@
   .topnav {
     top: 8px;
     margin-bottom: var(--space-4);
-    flex-wrap: wrap;
   }
 
+  /* one row: the logo stays, the device pill takes the remaining width */
   .brand {
-    margin-right: auto;
+    display: none;
+  }
+
+  .topnav .nav-pop:has(.devpill) {
+    min-width: 0;
   }
 
   /* §11: backdrop-filter only on the top and bottom bars */
@@ -475,6 +480,23 @@
 
 .chart-frame {
   position: relative;
+}
+
+.chart-readout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--stroke);
+  background: var(--glass-float);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+
+.chart-readout b {
+  color: var(--ink);
 }
 
 .chart-empty {

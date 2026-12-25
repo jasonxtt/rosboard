@@ -1,3 +1,4 @@
+import { Icon } from '../../ui/Icon'
 import { ContainerButton, ContainerFloat } from './ContainerUI'
 import { useId, useRef, useState } from 'react'
 import { DirectoryPicker } from './DirectoryPicker'
@@ -95,7 +96,7 @@ export function DirectoryField({
             disabled={disabled}
             onClick={open ? close : openPicker}
           >
-            ▾
+            <Icon name="chevronDown" size={14} />
           </ContainerButton>
         </div>
         {hint && <small>{hint}</small>}

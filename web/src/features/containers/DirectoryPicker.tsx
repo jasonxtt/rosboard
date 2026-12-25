@@ -1,3 +1,4 @@
+import { Icon } from '../../ui/Icon'
 import { ContainerButton } from './ContainerUI'
 import {
   useCallback,
@@ -238,7 +239,7 @@ export function DirectoryPicker({
           style={{ paddingLeft: depth * 18 }}
           onClick={() => rowActivate(path)}
         >
-          <span className="ct-tree-icon" aria-hidden="true">📁</span>
+          <span className="ct-tree-icon" aria-hidden="true"><Icon name="folder" size={14} /></span>
           {inlineHere?.kind === 'rename' ? (
             <InlineDirectoryName
               label="重命名文件夹"
@@ -329,7 +330,7 @@ export function DirectoryPicker({
                     void createAndSelect(createCandidate.parent, createCandidate.name)
                   }}
                 >
-                  <span aria-hidden="true">➕</span>
+                  <Icon name="folder" size={14} />
                   <span className="ct-tree-name">
                     创建并选择文件夹“{createCandidate.name}”（按 Enter 确认）
                   </span>

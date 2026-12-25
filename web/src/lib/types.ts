@@ -53,6 +53,7 @@ export type Overview = {
   downloadBps: number
   trafficInterfaces: string[]
   healthEnabled: boolean
+  healthSensors: Array<{ name: string; value: string; unit: string }>
   updatedAt: string
   chartSamples: RateSample[]
   /** Light pick from the nested systemResource payload (values arrive as strings). */
@@ -241,6 +242,10 @@ export function parseOverview(value: unknown): Overview {
     downloadBps: safeNumber(o.downloadBps),
     trafficInterfaces: safeStringArray(o.trafficInterfaces),
     healthEnabled: safeBoolean(o.healthEnabled),
+    healthSensors: safeArray<unknown>(o.healthSensors).map((item) => {
+      const sensor = safeObject(item)
+      return { name: safeString(sensor.name), value: safeString(sensor.value), unit: safeString(sensor.unit) }
+    }),
     updatedAt: safeString(o.updatedAt),
     chartSamples: safeArray<unknown>(o.chartSamples).map(parseRateSample),
     system: {

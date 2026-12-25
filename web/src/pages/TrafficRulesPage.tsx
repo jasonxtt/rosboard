@@ -1,3 +1,4 @@
+import { Icon } from '../ui/Icon'
 import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { errorMessage } from '../lib/api'
@@ -657,7 +658,7 @@ export default function TrafficRulesPage() {
     return (
       <div className="page tr-page">
         <Card>
-          <EmptyState icon="⚠️" title="流量规则读取失败" description={loadError} actionLabel="重试" onAction={() => void load(false)} />
+          <EmptyState icon="alert" title="流量规则读取失败" description={loadError} actionLabel="重试" onAction={() => void load(false)} />
         </Card>
       </div>
     )
@@ -796,7 +797,7 @@ export default function TrafficRulesPage() {
           <SearchInput
             value={search}
             onChange={setSearch}
-            placeholder="搜索规则名、来源、目标或出口"
+            placeholder="搜索规则、来源、目标"
             ariaLabel="搜索流量规则"
             width={240}
           />
@@ -806,7 +807,7 @@ export default function TrafficRulesPage() {
       {orderedRules.length === 0 ? (
         <Card>
           <EmptyState
-            icon="⑂"
+            icon="split"
             title="暂无流量规则"
             description="创建第一条规则，统一控制哪些客户端访问哪些域名/IP 或整个互联网时走指定出口、直连放行还是直接阻断。"
             actionLabel={writeBlocked ? undefined : '+ 新建第一条规则'}
@@ -816,7 +817,7 @@ export default function TrafficRulesPage() {
       ) : filteredRules.length === 0 ? (
         <Card>
           <EmptyState
-            icon="⌕"
+            icon="search"
             title="没有匹配的流量规则"
             description="尝试清空搜索词或切换回「全部」筛选。"
             actionLabel="重置筛选"
@@ -935,7 +936,7 @@ export default function TrafficRulesPage() {
                                     : '按周定时生效：仅作用于窗口内的新建连接'
                                 }
                               >
-                                <span className="tr-meta-chip">⏱ {accessScheduleSummary(rule.schedule)}</span>
+                                <span className="tr-meta-chip"><Icon name="clock" size={12} /> {accessScheduleSummary(rule.schedule)}</span>
                               </TableTooltip>
                             ) : null}
                             {rule.includeKeywordDomains ? <span className="tr-meta-chip">含关键词</span> : null}

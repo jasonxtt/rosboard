@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { errorMessage } from '../../lib/api'
-import { ActionIcon } from '../../ui/ActionIcon'
+import { Icon } from '../../ui/Icon'
 import { resolveDraft } from './api'
 import { memoryLimitMB, normalizedImage } from './drafts'
 import { DirectoryField } from './DirectoryField'
@@ -127,7 +127,7 @@ function Section({
         {header}
         {configured && <small className="ct-section-flag">已配置</small>}
         <span className="ct-section-chevron" aria-hidden="true">
-          {open ? '▴' : '▾'}
+          <Icon name="chevronDown" size={14} className={open ? 'icon-flip' : undefined} />
         </span>
       </button>
       {open && <div className="ct-section-body">{children}</div>}
@@ -486,7 +486,7 @@ export function ContainerEditor({
                       )
                     }
                   >
-                    <ActionIcon name="delete" />
+                    <Icon name="delete" />
                   </ContainerButton>
                 </div>
                 {issue(`mounts.${i}`) && (
@@ -559,7 +559,7 @@ export function ContainerEditor({
               aria-controls={advancedStartupID}
               onClick={() => setAdvancedStartup((open) => !open)}
             >
-              <span aria-hidden="true">{advancedStartup ? '▴' : '▾'}</span>
+              <Icon name="chevronDown" size={14} className={advancedStartup ? 'icon-flip' : undefined} />
               高级设置
               {(draft.command ||
                 draft.entrypoint ||
@@ -673,7 +673,7 @@ export function ContainerEditor({
               aria-controls={advancedNetworkID}
               onClick={() => setAdvancedNetwork((open) => !open)}
             >
-              <span aria-hidden="true">{advancedNetwork ? '▴' : '▾'}</span>
+              <Icon name="chevronDown" size={14} className={advancedNetwork ? 'icon-flip' : undefined} />
               高级设置
               {(draft.network.address6 ||
                 draft.network.gateway6 ||
@@ -757,7 +757,7 @@ export function ContainerEditor({
                       )
                     }
                   >
-                    <ActionIcon name="delete" />
+                    <Icon name="delete" />
                   </ContainerButton>
                 </div>
                 {issue(`env.${i}`) && (

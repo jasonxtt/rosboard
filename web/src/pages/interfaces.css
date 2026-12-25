@@ -38,6 +38,7 @@
 }
 
 .interface-rates {
+  white-space: nowrap;
   display: inline-flex;
   flex-direction: column;
   gap: 1px;

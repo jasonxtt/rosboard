@@ -3,7 +3,7 @@ import { toast } from '../../ui/toastStore'
 import { Button } from '../../ui/Button'
 import { Input } from '../../ui/inputs'
 import { Popover } from '../../ui/Popover'
-import { ActionIcon } from '../../ui/ActionIcon'
+import { Icon } from '../../ui/Icon'
 import { errorMessage } from '../../lib/api'
 import { saveTerminalMetadata } from './api'
 import type { ScopedPath } from './api'
@@ -47,7 +47,7 @@ export function QuickEdit({ scopedPath, terminalId, currentCustomName, placehold
             toggle()
           }}
         >
-          <ActionIcon name="edit" />
+          <Icon name="edit" />
         </button>
       )}
     >

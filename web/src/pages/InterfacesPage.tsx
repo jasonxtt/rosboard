@@ -46,7 +46,7 @@ function stateBadge(item: InterfaceStatus) {
   }
   return (
     <Badge tone="err" dot>
-      Down
+      未连接
     </Badge>
   )
 }
@@ -98,7 +98,7 @@ function InterfaceDetailPanel({ name, onClose }: { name: string; onClose: () => 
       sub="近 1 小时速率趋势，每 5 秒刷新"
       actions={
         <Button variant="ghost" size="sm" onClick={onClose} aria-label="关闭接口详情">
-          关闭 ✕
+          关闭
         </Button>
       }
     >
@@ -109,7 +109,7 @@ function InterfaceDetailPanel({ name, onClose }: { name: string; onClose: () => 
       ) : detail ? (
         <>
           <div className="detail-summary-grid">
-            <DetailSummaryItem label="状态" value={detail.interface.disabled ? '已禁用' : detail.interface.running ? '运行中' : 'Down'} />
+            <DetailSummaryItem label="状态" value={detail.interface.disabled ? '已禁用' : detail.interface.running ? '运行中' : '未连接'} />
             <DetailSummaryItem label="协商速率" value={detail.interface.linkRate ? `${detail.interface.linkRate}${detail.interface.fullDuplex ? ' / 全双工' : ''}` : '-'} />
             <DetailSummaryItem label="最后连接时间" value={detail.interface.lastLinkUpTime || '-'} />
             <DetailSummaryItem label="MAC" value={detail.interface.macAddress || '-'} />
@@ -132,13 +132,13 @@ export default function InterfacesPage() {
   const { scopedPath, selectedDeviceId, refreshMs, reloadNonce } = useShell()
   const { data: interfaces, loading, error, reload } = useMonitorResource(() => fetchInterfaces(scopedPath), refreshMs, [selectedDeviceId, reloadNonce])
   const [category, setCategory] = useState<CategoryFilter>('all')
-  // physical 默认 Down 优先；逻辑/系统按名称。
+  // physical 默认未连接优先；逻辑/系统按名称。
   const sort = useSortState<InterfaceSortKey>('state')
   const [expanded, setExpanded] = useState<string | null>(null)
 
   useEffect(() => {
     setExpanded(null)
-    // 物理接口默认 Down 优先，其余按名称（component-guidelines）。
+    // 物理接口默认未连接优先，其余按名称（component-guidelines）。
     sort.reset(category === 'physical' || category === 'all' ? 'state' : 'name')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 切换分类时重置排序与展开态
   }, [category])
@@ -178,9 +178,10 @@ export default function InterfacesPage() {
         </span>
       ),
     },
-    { key: 'type', title: sortHeader('类型', 'type'), render: (item) => item.type || '-' },
+    { key: 'type', className: 'mon-col-wide', title: sortHeader('类型', 'type'), render: (item) => item.type || '-' },
     {
       key: 'address',
+      className: 'mon-col-wide',
       title: '地址 / MAC',
       render: (item) => (
         <span className="interface-address-cell">
@@ -208,6 +209,7 @@ export default function InterfacesPage() {
     },
     {
       key: 'totals',
+      className: 'mon-col-wide',
       title: (
         <span className="interface-rate-head">
           <SortHeader label="累计 ↓" sortKey="rxBytes" activeKey={sort.key} direction={sort.direction} onSort={sort.toggle} />
@@ -222,10 +224,11 @@ export default function InterfacesPage() {
         </span>
       ),
     },
-    { key: 'mtu', title: sortHeader('MTU', 'mtu'), numeric: true, render: (item) => <span className="num">{item.actualMtu || '-'}</span> },
-    { key: 'linkDowns', title: sortHeader('断链次数', 'linkDowns'), numeric: true, render: (item) => <span className="num">{item.linkDowns}</span> },
+    { key: 'mtu', className: 'mon-col-wide', title: sortHeader('MTU', 'mtu'), numeric: true, render: (item) => <span className="num">{item.actualMtu || '-'}</span> },
+    { key: 'linkDowns', className: 'mon-col-wide', title: sortHeader('断链次数', 'linkDowns'), numeric: true, render: (item) => <span className="num">{item.linkDowns}</span> },
     {
       key: 'errors',
+      className: 'mon-col-wide',
       title: sortHeader('错误 / 丢包', 'errors'),
       numeric: true,
       render: (item) => {
@@ -262,7 +265,7 @@ export default function InterfacesPage() {
         </Card>
       ) : error && !interfaces ? (
         <Card>
-          <EmptyState icon="⚠️" title="接口列表读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="接口列表读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : (
         <Card className="interface-table-card">

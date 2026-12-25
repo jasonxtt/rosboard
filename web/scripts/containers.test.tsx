@@ -972,7 +972,7 @@ test('inline environment delete removes only its own row and retains verbatim va
       '[aria-label="删除变量 1"]',
     )!
     assert.ok(remove.closest('.ct-env-row'))
-    assert.ok(remove.querySelector('.action-glyph > svg'))
+    assert.ok(remove.querySelector('svg.icon'))
     await act(async () => remove.click())
     assert.equal(field('变量名').value, 'SECOND')
     assert.equal(field('变量值').value, draft.env[1].value)
@@ -2043,7 +2043,7 @@ for (const [name, presentation, surfaceClass, tableClass] of [
       assert.equal(document.querySelector('.ct-brand'), null)
       assert.equal(document.querySelector('.ct-stats .ct-card'), null)
       assert.equal(document.querySelector('.ct-help'), null)
-      assert.ok(document.querySelector('[aria-label="日志 dns"] > .action-glyph > svg'))
+      assert.ok(document.querySelector('[aria-label="日志 dns"] > svg.icon'))
       // flat icon row: no overflow menu, every icon explains itself via data-tip
       assert.equal(document.querySelector('.ct-more'), null)
       const restart = document.querySelector<HTMLButtonElement>('[aria-label="重启 dns"]')!

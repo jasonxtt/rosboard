@@ -1,8 +1,9 @@
+import { Icon } from '../../ui/Icon'
 import { ContainerButton } from './ContainerUI'
 import { useEffect, useRef, useState } from 'react'
 import { directoryNameError } from './directoryPaths'
 
-/** In-row name editor for the directory tree: Enter/✔ saves (once), Esc/✖
+/** In-row name editor for the directory tree: Enter/check saves (once), Esc/cross
  * cancels, a valid blur also commits. Never opens an external dialog so the
  * dropdown panel keeps focus while editing. */
 export function InlineDirectoryName({
@@ -39,7 +40,7 @@ export function InlineDirectoryName({
   }
   return (
     <div className="ct-tree-inline">
-      <span aria-hidden="true">📁</span>
+      <Icon name="folder" size={14} />
       <input
         ref={input}
         aria-label={label}
@@ -73,7 +74,7 @@ export function InlineDirectoryName({
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => void save()}
       >
-        ✔
+        <Icon name="check" size={14} />
       </ContainerButton>
       <ContainerButton
         type="button"
@@ -85,7 +86,7 @@ export function InlineDirectoryName({
           onCancel()
         }}
       >
-        ✖
+        <Icon name="close" size={14} />
       </ContainerButton>
     </div>
   )

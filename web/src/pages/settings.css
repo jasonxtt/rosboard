@@ -155,13 +155,6 @@
   font-size: var(--text-xs) !important;
 }
 
-.diagnostics-eyebrow {
-  margin: 0 0 var(--space-1) !important;
-  color: var(--ink-3) !important;
-  font-size: var(--text-xs) !important;
-  letter-spacing: .08em;
-}
-
 .diagnostics-refresh {
   min-height: 36px;
   padding: 0 var(--space-3);
@@ -263,7 +256,7 @@
   color: var(--ink);
 }
 
-.diagnostics-deep-header p:not(.diagnostics-eyebrow),
+.diagnostics-deep-header p,
 .diagnostics-deep-meta {
   margin: var(--space-1) 0 0;
   color: var(--ink-2);

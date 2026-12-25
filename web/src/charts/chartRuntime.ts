@@ -82,6 +82,42 @@ export function areaGradient(self: uPlot, palette: ChartPalette, alpha = 0.3): C
 
 export const chartFont = '11px -apple-system, "SF Pro Rounded", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
 
+/**
+ * Break the lines where samples are missing, instead of drawing across an
+ * outage: a null is added after any step over three times the usual one and
+ * longer than 90 seconds (idle collection alone steps by 60).
+ */
+export function withGaps(ts: number[], series: number[][]): [number[], ...Array<Array<number | null>>] {
+  const steps = ts.slice(1).map((value, index) => value - ts[index]).sort((a, b) => a - b)
+  const usual = steps[Math.floor(steps.length / 2)] ?? 0
+  const limit = Math.max(usual * 3, 90)
+  const outTs: number[] = []
+  const out: Array<Array<number | null>> = series.map(() => [])
+  ts.forEach((value, index) => {
+    if (index > 0 && value - ts[index - 1] > limit) {
+      outTs.push(ts[index - 1] + usual)
+      out.forEach((line) => line.push(null))
+    }
+    outTs.push(value)
+    out.forEach((line, at) => line.push(series[at][index]))
+  })
+  return [outTs, ...out]
+}
+
+/** Shared 2d context for measuring axis label widths. */
+let measureCtx: CanvasRenderingContext2D | null = null
+
+/** Adaptive y-axis width: never clips labels like "100.0 Mbps" (uPlot calls
+   this on each redraw with the formatted tick labels). */
+export function measureAxisSize(_self: uPlot, values: string[] | null): number {
+  if (!values || values.length === 0) return 48
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
+  if (!measureCtx) return 72
+  measureCtx.font = chartFont
+  const widest = Math.max(...values.map((label) => measureCtx!.measureText(label).width))
+  return Math.ceil(widest) + 18
+}
+
 export function pad2(value: number): string {
   return String(value).padStart(2, '0')
 }

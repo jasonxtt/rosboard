@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -100,7 +101,7 @@ export function Modal({ open, onClose, title, children, footer, maxWidth = 640, 
           <header className="modal-header">
             <h2>{title}</h2>
             <button type="button" className="icon-btn modal-close" aria-label="关闭" onClick={onClose}>
-              ✕
+              <Icon name="close" />
             </button>
           </header>
         ) : null}

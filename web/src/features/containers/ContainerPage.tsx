@@ -23,7 +23,7 @@ import {
   memoryBytes,
   newRequestId,
 } from './drafts'
-import { ActionIcon } from '../../ui/ActionIcon'
+import { Icon } from '../../ui/Icon'
 import { ContainerEditor } from './ContainerEditor'
 import { ImageUpload } from './ImageUpload'
 import type { Action, ContainerLog, Draft, ImageArchive, Item, Job, Snapshot } from './types'
@@ -413,11 +413,13 @@ export function ContainerPage({
               : '当前提供真实只读数据及配置校验，容器写入尚未启用。'}
         </div>
       )}
-      {c.warnings.map((w) => (
-        <p className="ct-notice" key={w}>
-          {w}
-        </p>
-      ))}
+      {c.warnings.length > 0 && (
+        <div className="ct-notice">
+          {c.warnings.map((w) => (
+            <p key={w}>{w}</p>
+          ))}
+        </div>
+      )}
       {loadError && <p className="ct-alert" role="alert">读取失败：{loadError}</p>}
       {error && !editor && !confirm && <p className="ct-alert" role="alert">{error}</p>}
       {message && (
@@ -555,7 +557,7 @@ export function ContainerPage({
                           )
                         }
                       >
-                        <ActionIcon name={item.status === 'running' ? 'stop' : 'start'} />
+                        <Icon name={item.status === 'running' ? 'stop' : 'start'} />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -564,7 +566,7 @@ export function ContainerPage({
                         disabled={!c.logs}
                         onClick={() => setLogItem(item)}
                       >
-                        <ActionIcon name="logs" />
+                        <Icon name="logs" />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -575,7 +577,7 @@ export function ContainerPage({
                           setEditor({ draft: editDraft(item), item })
                         }
                       >
-                        <ActionIcon name="edit" />
+                        <Icon name="edit" />
                       </ContainerButton>
                       <ContainerButton
                         className="ct-icon"
@@ -584,7 +586,7 @@ export function ContainerPage({
                         disabled={!c.writes || busy || item.status !== 'running'}
                         onClick={() => requestAction('restart', item)}
                       >
-                        <ActionIcon name="restart" />
+                        <Icon name="restart" />
                       </ContainerButton>
                       {item.ownership === 'managed' ? (
                         <>
@@ -595,7 +597,7 @@ export function ContainerPage({
                             disabled={!c.writes || busy}
                             onClick={() => requestAction('update', item)}
                           >
-                            <ActionIcon name="update" />
+                            <Icon name="update" />
                           </ContainerButton>
                           <ContainerButton
                             className="ct-icon ct-danger"
@@ -604,7 +606,7 @@ export function ContainerPage({
                             disabled={!c.writes || busy}
                             onClick={() => requestAction('delete', item)}
                           >
-                            <ActionIcon name="delete" />
+                            <Icon name="delete" />
                           </ContainerButton>
                         </>
                       ) : (
@@ -615,7 +617,7 @@ export function ContainerPage({
                           disabled={!c.writes || busy}
                           onClick={() => requestAction('adopt', item)}
                         >
-                          <ActionIcon name="adopt" />
+                          <Icon name="adopt" />
                         </ContainerButton>
                       )}
                     </div>
