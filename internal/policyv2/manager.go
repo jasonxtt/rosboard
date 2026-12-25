@@ -92,6 +92,7 @@ type Manager struct {
 	appliers        map[string]*Applier
 	plans           map[string]cachedPlan
 	followUpTargets map[string]targetFollowUp
+	autoRetryAt     map[string]time.Time
 	gate            *routeros.DeviceWriteGate
 }
 
@@ -102,7 +103,7 @@ type targetFollowUp struct {
 }
 
 func NewManager(logger *log.Logger) *Manager {
-	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), gate: routeros.NewDeviceWriteGate()}
+	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), autoRetryAt: make(map[string]time.Time), gate: routeros.NewDeviceWriteGate()}
 }
 
 func (m *Manager) Enabled() bool { return m != nil }
@@ -131,7 +132,7 @@ func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	_, existed := m.appliers[deviceID]
 	m.appliers[deviceID] = applier
 	m.deleteDevicePlansLocked(deviceID)
-	delete(m.followUpTargets, deviceID)
+	delete(m.autoRetryAt, deviceID)
 	m.mu.Unlock()
 	// Only recover interrupted jobs from a prior process crash on initial
 	// registration and when no in-process apply currently holds the write gate.
@@ -161,7 +162,7 @@ func (m *Manager) UnregisterApplier(deviceID string) {
 	m.mu.Lock()
 	delete(m.appliers, deviceID)
 	m.deleteDevicePlansLocked(deviceID)
-	delete(m.followUpTargets, deviceID)
+	delete(m.autoRetryAt, deviceID)
 	m.mu.Unlock()
 }
 
@@ -1394,6 +1395,10 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// autoApplyRetryInterval spaces out attempts to apply a refreshed source after
+// the router was unreachable or rejected a write.
+const autoApplyRetryInterval = 5 * time.Minute
+
 func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 	m.mu.RLock()
 	deviceIDs := make([]string, 0, len(m.appliers))
@@ -1412,12 +1417,15 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		if applier == nil || applier.Refresh == nil {
 			continue
 		}
-		skipUnappliedUnifiedRouting := false
-		if isUnifiedTrafficRulesRepo(ctx, applier.Repo) {
-			if deviceState, stateErr := applier.Repo.GetDeviceState(ctx); stateErr != nil || !deviceState.Applied() {
-				skipUnappliedUnifiedRouting = true
-			}
-		}
+		deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
+		skipUnappliedUnifiedRouting := isUnifiedTrafficRulesRepo(ctx, applier.Repo) && (stateErr != nil || !deviceState.AutoApplicable())
+		m.mu.RLock()
+		retryAt := m.autoRetryAt[deviceID]
+		m.mu.RUnlock()
+		// Earlier refreshes that were saved but whose apply failed go along
+		// with the next automatic apply, or are retried on their own.
+		pendingRefreshes := stateErr == nil && !deviceState.Applied() && deviceState.AutoApplicable()
+		var pendingTargetIDs []string
 		sources, err := applier.Repo.ListSources(ctx, "")
 		if err != nil {
 			if m.logger != nil {
@@ -1430,6 +1438,10 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		needAccessApply := false
 		changedTargetIDs := make([]string, 0)
 		for _, source := range sources {
+			if pendingRefreshes && source.PendingVersionID != "" && !source.PendingDeletion && SourceAutoApplyEligible(ctx, applier.Repo, source) {
+				pendingTargetIDs = append(pendingTargetIDs, source.ID)
+				continue
+			}
 			interval, ok := sourceScheduleInterval(source.Schedule)
 			if !ok || (source.Type != TargetSourceTypeURL && source.Type != TargetSourceTypePreset) || source.PendingDeletion || source.PendingVersionID != "" {
 				continue
@@ -1469,10 +1481,17 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 				}
 			}
 		}
+		if len(pendingTargetIDs) > 0 && (len(changedTargetIDs) > 0 || !now.Before(retryAt)) {
+			changedTargetIDs = append(changedTargetIDs, pendingTargetIDs...)
+			needRoutingApply = true
+		}
 		if skipUnappliedUnifiedRouting {
 			needRoutingApply = false
 		}
 		if len(changedTargetIDs) > 0 && (needRoutingApply || needAccessApply) {
+			m.mu.Lock()
+			m.autoRetryAt[deviceID] = now.Add(autoApplyRetryInterval)
+			m.mu.Unlock()
 			if _, err := m.GenerateAndApplyTargetDomains(ctx, applier.Repo.DeviceID(), "source-refresh", changedTargetIDs, TargetConsumerDomains{Routing: needRoutingApply, Access: needAccessApply}); err != nil {
 				if m.logger != nil {
 					m.logger.Printf("policyv2 refresh due device %s apply failed: %v", deviceID, err)

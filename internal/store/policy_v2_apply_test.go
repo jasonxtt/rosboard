@@ -1744,3 +1744,90 @@ func waitPolicyV2Job(t *testing.T, repository *PolicyRepository, id string) poli
 	}
 	return job
 }
+
+// A scheduled list update that meets an unreachable router must be retried.
+// Without the retry the update stays pending and, because the device then
+// counts as unapplied, every later automatic change on it stops as well.
+func TestPolicyV2ScheduledRefreshRetriesAfterFailedApply(t *testing.T) {
+	storage, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	repository := storage.PolicyRepository()
+	ctx := context.Background()
+	if _, err := repository.SaveEgress(ctx, policyv2.Egress{
+		ID: "wan", Name: "WAN", ListMode: policyv2.ListModeShared, ListName: "scheduled", DNSUpstream: "1.1.1.1", FakeAlias: "192.0.2.71", FailureMode: "strict", Enabled: true,
+		Families: []policyv2.EgressFamily{{Family: policyv2.FamilyIPv4, Enabled: true, Gateway: "198.51.100.2"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.SaveTrafficIngress(ctx, []byte(`{"interfaceLists":["LAN"],"interfaces":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC()
+	source, err := repository.SaveSource(ctx, policyv2.Source{
+		ID: "list", EgressID: "wan", Type: "url", Name: "List", URL: "https://example.invalid/list.yaml", Schedule: "24h", Enabled: true, NextRunAt: start.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := newPolicyV2FakeRouter()
+	manager := policyv2.NewManager(nil)
+	refreshes := 0
+	if err := manager.RegisterApplier("default", &policyv2.Applier{
+		Reader: router, Mutation: router, Repo: repository,
+		Refresh: func(context.Context, policyv2.Source) (policyv2.SourceRefresh, error) {
+			refreshes++
+			version := policyv2.SourceVersion{ID: "new-version", SourceID: source.ID, SHA256: "sha", CompressedYAML: []byte("gzip"), State: "pending"}
+			return policyv2.SourceRefresh{Version: &version, Rules: []policyv2.SourceRule{{RuleType: "DOMAIN", Domain: "scheduled.example"}}}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForJob := func() policyv2.ApplyJob {
+		t.Helper()
+		state, err := repository.GetDeviceState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waitPolicyV2Job(t, repository, state.Job.ID)
+	}
+	if _, err := manager.GenerateAndApply(ctx, "default", "structural"); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitForJob(); job.State != "committed" {
+		t.Fatalf("initial apply failed: %#v", job)
+	}
+
+	router.mu.Lock()
+	router.failAt = router.writes + 1
+	router.mu.Unlock()
+	due := start.Add(2 * time.Hour)
+	if err := manager.RefreshDue(ctx, due); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitForJob(); job.State != "failed" {
+		t.Fatalf("the router failure did not reach the job: %#v", job)
+	}
+
+	if err := manager.RefreshDue(ctx, due.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitForJob(); job.State != "failed" {
+		t.Fatalf("the retry did not wait: %#v", job)
+	}
+	if err := manager.RefreshDue(ctx, due.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitForJob(); job.State != "committed" {
+		t.Fatalf("scheduled update was not retried: %#v", job)
+	}
+	loaded, err := repository.GetSource(ctx, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ActiveVersionID != "new-version" || loaded.PendingVersionID != "" || refreshes != 1 {
+		t.Fatalf("source=%#v refreshes=%d", loaded, refreshes)
+	}
+}
