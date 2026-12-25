@@ -19,14 +19,11 @@ import (
 )
 
 type applicationPresetPreview struct {
-	DeviceID     string
-	PresetID     string
-	Domain       policy.PreparedSourceContent
-	IP           policy.PreparedSourceContent
-	URL          string
-	ETag         string
-	LastModified string
-	ExpiresAt    time.Time
+	DeviceID  string
+	PresetID  string
+	Domain    policy.PreparedSourceContent
+	IP        policy.PreparedSourceContent
+	ExpiresAt time.Time
 }
 
 func isApplicationPresetPath(path string) bool {
@@ -79,22 +76,22 @@ func (s *Server) previewApplicationPreset(writer http.ResponseWriter, request *h
 	if fetcher == nil {
 		fetcher = policy.NewSourceFetcher(policy.FetcherOptions{})
 	}
-	fetched, err := fetchApplicationPresetRule(request.Context(), fetcher, preset)
+	domainBody, ipBody, err := fetchApplicationPresetRules(request.Context(), fetcher, preset)
 	if err != nil {
 		writePolicyJson(writer, http.StatusBadGateway, map[string]any{"code": "fetch_failed", "error": err.Error()})
 		return
 	}
-	preview := applicationPresetPreview{DeviceID: device.device.ID, PresetID: preset.ID, URL: preset.RuleURL, ETag: fetched.ETag, LastModified: fetched.LastModified, ExpiresAt: time.Now().UTC().Add(policyPreviewLifetime)}
-	preview.Domain, _ = policy.PrepareSourceContent(fetched.Body, policy.KindDomain)
-	preview.IP, _ = policy.PrepareSourceContent(fetched.Body, policy.KindIP)
+	preview := applicationPresetPreview{DeviceID: device.device.ID, PresetID: preset.ID, ExpiresAt: time.Now().UTC().Add(policyPreviewLifetime)}
+	preview.Domain, _ = policy.PrepareSourceContent(domainBody, policy.KindDomain)
+	preview.IP, _ = policy.PrepareSourceContent(ipBody, policy.KindIP)
 	if len(preview.Domain.Rules) == 0 && len(preview.IP.Rules) == 0 {
 		writePolicyJson(writer, http.StatusUnprocessableEntity, map[string]any{"code": "preset_has_no_supported_rules", "error": "预设不包含可用的域名或 IP 规则"})
 		return
 	}
 	previewID := s.saveApplicationPresetPreview(preview)
-	existing := s.existingPresetTargetIDs(request, device, preset.ID)
+	existing := s.existingPresetTargetIDs(request, device, preset)
 	writePolicyJson(writer, http.StatusOK, map[string]any{
-		"previewId": previewID, "id": preset.ID, "name": preset.Name, "category": preset.Category, "aliases": preset.Aliases, "rulePath": preset.RulePath, "ruleURL": preset.RuleURL,
+		"previewId": previewID, "id": preset.ID, "name": preset.Name, "category": preset.Category, "aliases": preset.Aliases, "rulePath": preset.RulePath, "ruleURL": preset.RuleURL, "ipURL": preset.IPURL,
 		"domain": preparedPresetSummary(preview.Domain, policy.KindDomain), "ip": preparedPresetSummary(preview.IP, policy.KindIP),
 		"existingTargetListIds": existing,
 	})
@@ -119,16 +116,39 @@ const minPresetPreviewRules = 100
 
 const applicationPresetPrimaryTimeout = 6 * time.Second
 
-func fetchApplicationPresetRule(ctx context.Context, fetcher *policy.SourceFetcher, preset applicationpreset.ApplicationPreset) (policy.FetchResult, error) {
-	fallbackURL, canFallback := applicationpreset.CDNRuleURL(preset)
+// fetchApplicationPresetRules reads the preset's domain and IP files, which are
+// often the same one.
+func fetchApplicationPresetRules(ctx context.Context, fetcher *policy.SourceFetcher, preset applicationpreset.ApplicationPreset) (domainBody, ipBody []byte, err error) {
+	domainURL, ipURL := preset.URLForKind(policy.KindDomain), preset.URLForKind(policy.KindIP)
+	if domainURL == ipURL {
+		fetched, err := fetchApplicationPresetRule(ctx, fetcher, domainURL)
+		return fetched.Body, fetched.Body, err
+	}
+	var ipResult policy.FetchResult
+	var ipErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ipResult, ipErr = fetchApplicationPresetRule(ctx, fetcher, ipURL)
+	}()
+	domainResult, domainErr := fetchApplicationPresetRule(ctx, fetcher, domainURL)
+	<-done
+	if err := errors.Join(domainErr, ipErr); err != nil {
+		return nil, nil, err
+	}
+	return domainResult.Body, ipResult.Body, nil
+}
+
+func fetchApplicationPresetRule(ctx context.Context, fetcher *policy.SourceFetcher, ruleURL string) (policy.FetchResult, error) {
+	fallbackURL, canFallback := applicationpreset.CDNRuleURL(ruleURL)
 	if !canFallback {
-		return fetcher.Fetch(ctx, preset.RuleURL, policy.FetchOptions{})
+		return fetcher.Fetch(ctx, ruleURL, policy.FetchOptions{})
 	}
 
 	totalCtx, cancel := context.WithTimeout(ctx, policy.SourceFetchTimeout)
 	defer cancel()
 	primaryCtx, cancelPrimary := context.WithTimeout(totalCtx, applicationPresetPrimaryTimeout)
-	primary, primaryErr := fetcher.Fetch(primaryCtx, preset.RuleURL, policy.FetchOptions{})
+	primary, primaryErr := fetcher.Fetch(primaryCtx, ruleURL, policy.FetchOptions{})
 	cancelPrimary()
 	if primaryErr == nil {
 		return primary, nil
@@ -178,9 +198,13 @@ func (s *Server) materializeApplicationPreset(writer http.ResponseWriter, reques
 		if errors.Is(findErr, policyv2.ErrTargetListNotFound) {
 			target, findErr = device.repository.SaveTargetList(request.Context(), policyv2.TargetList{
 				ID: targetID, Name: preset.Name + " · " + label, Kind: kind,
-				SourceType: policyv2.TargetSourceTypePreset, PresetID: preset.ID, URL: preset.RuleURL,
+				SourceType: policyv2.TargetSourceTypePreset, PresetID: preset.ID, URL: preset.URLForKind(kind),
 				Schedule: "7d", Enabled: true, NextRunAt: time.Now().UTC().Add(7 * 24 * time.Hour),
 			})
+		}
+		if findErr == nil && target.URL != preset.URLForKind(kind) {
+			target.URL = preset.URLForKind(kind)
+			target, findErr = device.repository.SaveTargetList(request.Context(), target)
 		}
 		if findErr != nil {
 			writePolicyJson(writer, http.StatusConflict, map[string]any{"code": "target_list_unavailable", "error": findErr.Error()})
@@ -226,10 +250,10 @@ func (s *Server) materializeApplicationPreset(writer http.ResponseWriter, reques
 	writePolicyJson(writer, http.StatusOK, map[string]any{"preset": preset, "targetLists": created})
 }
 
-func (s *Server) existingPresetTargetIDs(request *http.Request, device policyDeviceContext, presetID string) []string {
+func (s *Server) existingPresetTargetIDs(request *http.Request, device policyDeviceContext, preset applicationpreset.ApplicationPreset) []string {
 	ids := make([]string, 0, 2)
 	for _, kind := range []string{policy.KindDomain, policy.KindIP} {
-		if target, err := device.repository.FindTargetListByPresetKind(request.Context(), presetID, kind); err == nil {
+		if target, err := device.repository.FindTargetListByPresetKind(request.Context(), preset.ID, kind); err == nil && target.URL == preset.URLForKind(kind) {
 			ids = append(ids, target.ID)
 		}
 	}

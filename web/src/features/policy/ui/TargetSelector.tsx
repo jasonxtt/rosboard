@@ -6,6 +6,7 @@ import { Select } from '../../../ui/inputs'
 import { useApplicationPresets } from '../applicationPresets'
 import {
   previewApplicationPreset,
+  ruleSourceName,
   type ApplicationPreset,
   type ApplicationPresetSelection,
   type PresetPreview,
@@ -231,8 +232,9 @@ export function TargetSelector({ deviceID, targetLists, selectedIDs, onChange, o
                   <button type="button" className="pol-preset-body" disabled={Boolean(presetLoading)} onClick={() => void togglePresetBody(preset)}>
                     <strong>{preset.name}</strong>
                     <small>
-                      {preset.category || '其他'} · {preset.id}
+                      {[preset.category || '其他', preset.id, ruleSourceName(preset.ruleURL)].filter(Boolean).join(' · ')}
                     </small>
+                    {preset.incomplete ? <small className="pol-preset-incomplete">上游列表过大，仅含部分规则</small> : null}
                     <small>{choice ? '已选择，可调整规则类型' : '点击选择此应用'}</small>
                   </button>
                   <div className="pol-preset-tail">

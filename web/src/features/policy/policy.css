@@ -433,6 +433,7 @@
 }
 
 .pol-preset-body small { color: var(--ink-3); font-size: var(--text-xs); }
+.pol-preset-body small.pol-preset-incomplete { color: var(--warn); }
 
 .pol-preset-tail { position: relative; display: flex; justify-content: flex-end; }
 

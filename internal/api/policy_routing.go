@@ -1129,11 +1129,13 @@ func (s *Server) appendProposedPresetTargets(ctx context.Context, device policyD
 					break
 				}
 			}
-			if hasUsableVersion {
+			if hasUsableVersion && target.URL == preset.URLForKind(kind) {
 				// A normal backing target is already referenceable. Selection reuses
 				// it; refresh/materialization is an explicit operation. If a legacy
 				// row has neither active nor pending content, fall through and repair
 				// it for the new rule instead of creating a reference to an empty list.
+				// A list still read from the preset's previous source is rebuilt too,
+				// so the switch shows up in the reviewed plan.
 				continue
 			}
 		}
@@ -1146,7 +1148,7 @@ func (s *Server) appendProposedPresetTargets(ctx context.Context, device policyD
 			return err
 		}
 		target.Name = preset.Name + " · " + label
-		target.URL = preview.URL
+		target.URL = preset.URLForKind(kind)
 		target.Schedule = "7d"
 		target.Enabled = true
 		target.PendingVersionID = version.ID

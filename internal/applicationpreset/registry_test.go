@@ -5,23 +5,21 @@ import (
 	"testing"
 )
 
-func TestDefaultRegistryCoversTheBM7ClashCatalog(t *testing.T) {
+func TestDefaultRegistryCoversTheCatalog(t *testing.T) {
 	registry := Default()
 	presets := registry.List()
 	if len(presets) < 600 {
-		t.Fatalf("default registry size=%d, want the full bm7 Clash catalog", len(presets))
+		t.Fatalf("default registry size=%d, want the full catalog", len(presets))
 	}
-	for i := 1; i < len(presets); i++ {
-		if presets[i-1].ID >= presets[i].ID {
+	for i, preset := range presets {
+		if i > 0 && presets[i-1].ID >= preset.ID {
 			t.Fatalf("default presets are not sorted and unique: %#v", presets)
 		}
-	}
-	youtube, ok := registry.Get("youtube")
-	if !ok || youtube.RulePath == "" || youtube.RuleURL == "" {
-		t.Fatalf("YouTube preset is missing a generated relative path and URL: %#v", youtube)
-	}
-	if youtube.RuleURL != rawRuleBaseURL+youtube.RulePath {
-		t.Fatalf("YouTube URL=%q, want fixed raw base plus relative path", youtube.RuleURL)
+		for _, kind := range []string{"domain", "ip"} {
+			if _, ok := CDNRuleURL(preset.URLForKind(kind)); !ok {
+				t.Fatalf("preset %s has no trusted %s source: %#v", preset.ID, kind, preset)
+			}
+		}
 	}
 	openAI, ok := registry.Get("openai")
 	if !ok || !containsFold(openAI.Aliases, "ChatGPT") {
@@ -29,20 +27,40 @@ func TestDefaultRegistryCoversTheBM7ClashCatalog(t *testing.T) {
 	}
 }
 
-func TestCDNRuleURLRequiresCanonicalTrustedPreset(t *testing.T) {
-	path := "rule/Clash/YouTube/YouTube.yaml"
-	canonical := ApplicationPreset{RulePath: path, RuleURL: rawRuleBaseURL + path}
-	fallback, ok := CDNRuleURL(canonical)
-	if !ok || fallback != cdnRuleBaseURL+path {
-		t.Fatalf("canonical preset fallback=%q, ok=%t", fallback, ok)
-	}
-	for _, preset := range []ApplicationPreset{
-		{RulePath: path, RuleURL: "https://example.test/" + path},
-		{RulePath: "rule/Clash/../secret.yaml", RuleURL: rawRuleBaseURL + "rule/Clash/../secret.yaml"},
-		{RulePath: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/" + path, RuleURL: rawRuleBaseURL + path},
+func TestDefaultRegistryChoosesSourcePerKind(t *testing.T) {
+	const (
+		meta = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/"
+		bm7  = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/"
+	)
+	for _, test := range []struct{ id, domain, ip string }{
+		{"claude", meta + "geosite/classical/anthropic.yaml", meta + "geosite/classical/anthropic.yaml"},
+		{"telegram", meta + "geosite/classical/telegram.yaml", meta + "geoip/classical/telegram.yaml"},
+		{"google", meta + "geosite/classical/google.yaml", bm7 + "Google/Google.yaml"},
+		{"abc", bm7 + "ABC/ABC.yaml", bm7 + "ABC/ABC.yaml"},
+		{"tencent", bm7 + "Tencent/Tencent_Classical.yaml", bm7 + "Tencent/Tencent_Classical.yaml"},
 	} {
-		if fallback, ok := CDNRuleURL(preset); ok || fallback != "" {
-			t.Fatalf("untrusted preset produced CDN fallback=%q, ok=%t: %#v", fallback, ok, preset)
+		preset, ok := Default().Get(test.id)
+		if !ok || preset.URLForKind("domain") != test.domain || preset.URLForKind("ip") != test.ip {
+			t.Errorf("%s: unexpected sources %#v", test.id, preset)
+		}
+	}
+	if preset, _ := Default().Get("chinamax"); !preset.Incomplete {
+		t.Errorf("chinamax must be marked incomplete: %#v", preset)
+	}
+}
+
+func TestCDNRuleURLRequiresTrustedRepositoryFile(t *testing.T) {
+	for ruleURL, want := range map[string]string{
+		"https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/YouTube/YouTube.yaml":           "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/YouTube/YouTube.yaml",
+		"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/category-scholar-!cn.yaml": "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-scholar-!cn.yaml",
+		"https://example.test/rule/Clash/YouTube/YouTube.yaml":                                                            "",
+		"https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/../secret.yaml":                 "",
+		"https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/geo/geosite/classical/youtube.yaml":        "",
+		"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs":                         "",
+		"https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/YouTube/YouTube.yaml":                 "",
+	} {
+		if got, ok := CDNRuleURL(ruleURL); got != want || ok != (want != "") {
+			t.Errorf("CDNRuleURL(%q)=%q, %t; want %q", ruleURL, got, ok, want)
 		}
 	}
 }

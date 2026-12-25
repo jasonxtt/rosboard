@@ -82,6 +82,18 @@ internal/ui/             嵌入 Go 二进制的前端构建产物
 web/                     React + TypeScript 前端源码（Aurora UI）
 ```
 
+## 更新应用预设目录
+
+预设的规则在使用时才从上游读取，仓库里只保存目录 `internal/applicationpreset/catalog.json`。域名规则优先使用 [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)，没有对应列表或内容明显不全时使用 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)。上游新增或改名后重新生成：
+
+```bash
+git clone --depth 1 -b meta https://github.com/MetaCubeX/meta-rules-dat.git /tmp/meta-rules-dat
+git clone --depth 1 https://github.com/blackmatrix7/ios_rule_script.git /tmp/ios_rule_script
+go run ./tools -meta /tmp/meta-rules-dat -bm7 /tmp/ios_rule_script
+```
+
+名称不同的对应关系写在 `tools/generate_application_catalog.go` 的 `metaNameByID`。
+
 ## 发布
 
 发布流程见[部署与更新](deployment.md#发布版本)。
