@@ -329,14 +329,24 @@ func (c *Client) IPv6Neighbors(ctx context.Context) ([]IPv6Neighbor, error) {
 const connectionProperties = ".id,protocol,src-address,src-port,dst-address,dst-port,reply-src-address,reply-src-port,reply-dst-address,reply-dst-port,orig-bytes,repl-bytes,orig-rate,repl-rate,assured,seen-reply,connection-mark,routing-mark"
 
 func (c *Client) FirewallConnectionsV4(ctx context.Context) ([]FirewallConnection, error) {
-	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ip/firewall/connection?.proplist="+connectionProperties, &payload)
-	return payload, err
+	return c.firewallConnections(ctx, "/rest/ip/firewall/connection")
 }
 
 func (c *Client) FirewallConnectionsV6(ctx context.Context) ([]FirewallConnection, error) {
+	return c.firewallConnections(ctx, "/rest/ipv6/firewall/connection")
+}
+
+// firewallConnections falls back to the plain listing on 404: RouterOS 7.23
+// sometimes answers a field-limited read that way when connections expire while
+// it is listing them.
+func (c *Client) firewallConnections(ctx context.Context, path string) ([]FirewallConnection, error) {
 	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ipv6/firewall/connection?.proplist="+connectionProperties, &payload)
+	err := c.getJSON(ctx, path+"?.proplist="+connectionProperties, &payload)
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		payload = nil
+		err = c.getJSON(ctx, path, &payload)
+	}
 	return payload, err
 }
 
