@@ -201,16 +201,27 @@ func (c *Client) SystemHealth(ctx context.Context) (SystemHealth, error) {
 	if err := c.getJSON(ctx, "/rest/system/health", &payload); err != nil {
 		return SystemHealth{}, err
 	}
-	var entries []SystemHealth
-	if err := json.Unmarshal(payload, &entries); err == nil {
-		if len(entries) == 0 {
-			return SystemHealth{}, errors.New("system health: empty response")
+	type row struct {
+		HealthSensor
+		State            string `json:"state"`
+		StateAfterReboot string `json:"state-after-reboot"`
+	}
+	var rows []row
+	if err := json.Unmarshal(payload, &rows); err != nil {
+		var single row
+		if err := json.Unmarshal(payload, &single); err != nil {
+			return SystemHealth{}, fmt.Errorf("decode system health response: %w", err)
 		}
-		return entries[0], nil
+		rows = []row{single}
 	}
 	var health SystemHealth
-	if err := json.Unmarshal(payload, &health); err != nil {
-		return SystemHealth{}, fmt.Errorf("decode system health response: %w", err)
+	for _, entry := range rows {
+		if entry.State != "" {
+			health.State, health.StateAfterReboot = entry.State, entry.StateAfterReboot
+		}
+		if entry.Name != "" && entry.Value != "" {
+			health.Sensors = append(health.Sensors, entry.HealthSensor)
+		}
 	}
 	return health, nil
 }

@@ -85,9 +85,19 @@ type SystemResourceHardware struct {
 	IRQ          string `json:"irq"`
 }
 
+// SystemHealth covers both shapes RouterOS reports: x86/CHR answer with a
+// monitoring state, RouterBOARD hardware answers with one row per sensor.
+// Devices without any sensor answer with an empty list.
 type SystemHealth struct {
-	State            string `json:"state"`
-	StateAfterReboot string `json:"state-after-reboot"`
+	State            string
+	StateAfterReboot string
+	Sensors          []HealthSensor
+}
+
+type HealthSensor struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Unit  string `json:"type"`
 }
 
 type Interface struct {

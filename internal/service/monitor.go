@@ -3,15 +3,18 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"rosboard/internal/config"
@@ -50,6 +53,8 @@ type Monitor struct {
 	routeMu           sync.RWMutex
 	routeLookup       routeMatcher
 	trafficHistory    trafficHistory
+	failingSince      time.Time
+	failure           string
 }
 
 const (
@@ -57,6 +62,7 @@ const (
 	idlePollInterval             = 60 * time.Second
 	resourceDetailRequestTimeout = 2 * time.Second
 	terminalHistoryEntries       = 30
+	offlineAfterFailing          = 10 * time.Second
 )
 
 func NewMonitor(cfg config.Config, client *routeros.Client, store *store.Store, logger *log.Logger) *Monitor {
@@ -678,7 +684,12 @@ func (m *Monitor) recordRefreshError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	alert := model.AlertEvent{ID: "dashboard-refresh", Level: "error", Source: "核心采集", Message: err.Error(), Timestamp: time.Now().UTC()}
+	now := time.Now().UTC()
+	if m.failingSince.IsZero() || m.snapshot.Overview.UpdatedAt.After(m.failingSince) {
+		m.failingSince = now
+	}
+	m.failure = describeRefreshError(err)
+	alert := model.AlertEvent{ID: "dashboard-refresh", Level: "error", Source: "核心采集", Message: m.failure, Timestamp: now}
 	alerts := make([]model.AlertEvent, 0, len(m.snapshot.Alerts)+1)
 	alerts = append(alerts, alert)
 	for _, existing := range m.snapshot.Alerts {
@@ -687,6 +698,44 @@ func (m *Monitor) recordRefreshError(err error) {
 		}
 	}
 	m.snapshot.Alerts = alerts
+}
+
+// describeRefreshError turns the usual connection failures into a sentence the
+// user can act on; anything else keeps its original text.
+func describeRefreshError(err error) string {
+	var httpErr *routeros.HTTPError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden):
+		return "RouterOS 拒绝了面板账号，请检查用户名、密码与权限。"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "RouterOS 拒绝连接，请确认 www / www-ssl 服务已开启且端口正确。"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "无法到达 RouterOS，请检查网络或设备电源。"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "RouterOS 响应超时。"
+	}
+	return err.Error()
+}
+
+// Reachable reports whether the device answers now. A device counts as offline
+// once polls have failed for offlineAfterFailing without a success in between,
+// or when the last good snapshot is too old; the reason is empty while online.
+func (m *Monitor) Reachable(now time.Time) (bool, string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	updated := m.snapshot.Overview.UpdatedAt
+	failing := !m.failingSince.IsZero() && !updated.After(m.failingSince)
+	if failing && now.Sub(m.failingSince) >= offlineAfterFailing {
+		return false, m.failure
+	}
+	if updated.IsZero() || now.Sub(updated) > SnapshotStaleAfter {
+		if failing {
+			return false, m.failure
+		}
+		return false, "采集数据未更新"
+	}
+	return true, ""
 }
 
 func (m *Monitor) Snapshot() model.DashboardSnapshot {
@@ -955,6 +1004,11 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		m.logger.Printf("load system health failed: %v", err)
 		addWarning("system-health", "系统健康", "RouterOS 系统健康数据暂时不可用。")
 	}
+	healthSensors := make([]model.HealthSensor, 0, len(health.Sensors))
+	for _, sensor := range health.Sensors {
+		healthSensors = append(healthSensors, model.HealthSensor{Name: sensor.Name, Value: sensor.Value, Unit: sensor.Unit})
+	}
+	healthAvailable := len(healthSensors) > 0 || strings.EqualFold(health.State, "enabled")
 	interfaces, err := m.client.Interfaces(pollCtx)
 	if err != nil {
 		return fmt.Errorf("load interfaces: %w", err)
@@ -1203,7 +1257,8 @@ func (m *Monitor) refresh(ctx context.Context) error {
 			UploadBps:                uploadBps,
 			DownloadBps:              downloadBps,
 			TrafficInterfaces:        trafficInterfaces,
-			HealthEnabled:            strings.EqualFold(health.State, "enabled"),
+			HealthEnabled:            healthAvailable,
+			HealthSensors:            healthSensors,
 			UpdatedAt:                now,
 			ChartSamples:             chartSamples,
 		},
@@ -1212,7 +1267,7 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		TerminalScopeSummaries: terminalScopeSummaries(terminals, terminalScope),
 		TerminalScope:          terminalScope.projection(),
 		TrafficScope:           trafficScope.projection(),
-		Capabilities:           buildCapabilities(strings.EqualFold(health.State, "enabled"), dhcpServerErr == nil && poolErr == nil),
+		Capabilities:           buildCapabilities(healthAvailable, dhcpServerErr == nil && poolErr == nil),
 		Policies:               policies,
 		Routes:                 routes,
 		DHCP:                   dhcp,
@@ -1418,6 +1473,8 @@ func (m *Monitor) currentRouteMatcher() routeMatcher {
 	return m.routeLookup
 }
 
+// fillRateSampleGaps repeats the last rate between polls. A gap longer than the
+// offline limit is an outage and stays empty: no traffic was measured there.
 func fillRateSampleGaps(samples []model.RateSample) []model.RateSample {
 	if len(samples) < 2 {
 		return samples
@@ -1426,6 +1483,10 @@ func fillRateSampleGaps(samples []model.RateSample) []model.RateSample {
 	result = append(result, samples[0])
 	for _, sample := range samples[1:] {
 		previous := result[len(result)-1]
+		if sample.Timestamp.Sub(previous.Timestamp) > SnapshotStaleAfter {
+			result = append(result, sample)
+			continue
+		}
 		for timestamp := previous.Timestamp.Add(time.Second); timestamp.Before(sample.Timestamp); timestamp = timestamp.Add(time.Second) {
 			result = append(result, model.RateSample{
 				Timestamp: timestamp, UploadBps: previous.UploadBps, DownloadBps: previous.DownloadBps,
@@ -2029,7 +2090,7 @@ func buildCapabilities(healthEnabled bool, dhcpPoolsAvailable bool) []model.Capa
 	healthStatus := "supported_now"
 	healthDetails := "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now."
 	if !healthEnabled {
-		healthDetails = "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now. Hardware health details like temperature are unavailable on this current CHR deployment because `/rest/system/health` is disabled."
+		healthDetails = "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now. Hardware health details like temperature are unavailable because this device reports no sensors in `/rest/system/health`."
 	}
 
 	return []model.CapabilityNote{

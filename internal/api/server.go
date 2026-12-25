@@ -614,7 +614,7 @@ func (s *Server) deviceStatuses(includeArchived bool) []service.DeviceStatus {
 		status := service.DeviceStatus{ID: device.ID, Name: device.Name, Enabled: device.Enabled, MonitoringEnabled: device.MonitoringFlag(), Archived: device.Archived}
 		if s.monitor != nil && device.ID == config.DefaultDeviceID {
 			overview := s.monitor.Snapshot().Overview
-			status.Healthy = true
+			status.Healthy, status.Error = s.monitor.Reachable(time.Now())
 			status.RouterName = overview.RouterName
 			status.Version = overview.Version
 			status.UpdatedAt = overview.UpdatedAt

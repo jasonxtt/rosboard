@@ -2,6 +2,13 @@ package model
 
 import "time"
 
+// HealthSensor is one hardware reading, e.g. temperature 47 C.
+type HealthSensor struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Unit  string `json:"unit"`
+}
+
 type Overview struct {
 	RouterName               string                   `json:"routerName"`
 	Platform                 string                   `json:"platform"`
@@ -24,6 +31,7 @@ type Overview struct {
 	DownloadBps              float64                  `json:"downloadBps"`
 	TrafficInterfaces        []string                 `json:"trafficInterfaces"`
 	HealthEnabled            bool                     `json:"healthEnabled"`
+	HealthSensors            []HealthSensor           `json:"healthSensors,omitempty"`
 	UpdatedAt                time.Time                `json:"updatedAt"`
 	ChartSamples             []RateSample             `json:"chartSamples"`
 }

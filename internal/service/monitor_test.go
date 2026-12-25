@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -461,6 +464,34 @@ func TestRecordRefreshErrorDeduplicatesCurrentAlert(t *testing.T) {
 	}
 }
 
+func TestReachableFollowsFailedPollsAndRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	monitor := &Monitor{snapshot: model.DashboardSnapshot{Overview: model.Overview{UpdatedAt: now.Add(-time.Second)}}}
+	if ok, reason := monitor.Reachable(now); !ok || reason != "" {
+		t.Fatalf("fresh monitor: %v %q", ok, reason)
+	}
+	refused := fmt.Errorf("load system resource: %w", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED})
+	monitor.recordRefreshError(refused)
+	if ok, _ := monitor.Reachable(now.Add(time.Second)); !ok {
+		t.Fatal("one failed poll must not flip the device to offline")
+	}
+	failedAt := monitor.failingSince
+	monitor.recordRefreshError(refused)
+	if !monitor.failingSince.Equal(failedAt) {
+		t.Fatal("a repeated failure restarted the offline clock")
+	}
+	if ok, reason := monitor.Reachable(failedAt.Add(offlineAfterFailing)); ok || !strings.Contains(reason, "拒绝连接") {
+		t.Fatalf("persistent failure: %v %q", ok, reason)
+	}
+	monitor.snapshot.Overview.UpdatedAt = failedAt.Add(offlineAfterFailing)
+	if ok, _ := monitor.Reachable(failedAt.Add(offlineAfterFailing)); !ok {
+		t.Fatal("a successful poll must bring the device back online")
+	}
+	if ok, reason := monitor.Reachable(failedAt.Add(offlineAfterFailing + SnapshotStaleAfter + time.Second)); ok || reason != "采集数据未更新" {
+		t.Fatalf("stale snapshot: %v %q", ok, reason)
+	}
+}
+
 func TestEffectiveTerminalNamePrefersCustomThenAutomaticThenAddress(t *testing.T) {
 	tests := []struct {
 		terminal model.Terminal
@@ -786,6 +817,17 @@ func TestFillRateSampleGapsCarriesLastMeasuredRate(t *testing.T) {
 	}
 	if got[3].UploadBps != 40 || got[3].DownloadBps != 50 {
 		t.Fatalf("actual sample must remain unchanged: %#v", got[3])
+	}
+}
+
+func TestFillRateSampleGapsLeavesOutagesEmpty(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	got := fillRateSampleGaps([]model.RateSample{
+		{Timestamp: start, DownloadBps: 20},
+		{Timestamp: start.Add(SnapshotStaleAfter + time.Second), DownloadBps: 50},
+	})
+	if len(got) != 2 {
+		t.Fatalf("an outage was filled with %d invented samples", len(got)-2)
 	}
 }
 

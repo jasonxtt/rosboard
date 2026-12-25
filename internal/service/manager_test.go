@@ -80,7 +80,7 @@ func TestFleetOverviewUsesCurrentConfigOrderWithoutRestart(t *testing.T) {
 			"charlie": {
 				device:  config.DeviceConfig{ID: "charlie", Name: "Charlie", Enabled: true, SortOrder: 99},
 				started: true,
-				monitor: &Monitor{snapshot: model.DashboardSnapshot{Overview: model.Overview{UpdatedAt: now.Add(-fleetSnapshotStaleAfter - time.Second)}}},
+				monitor: &Monitor{snapshot: model.DashboardSnapshot{Overview: model.Overview{UpdatedAt: now.Add(-SnapshotStaleAfter - time.Second)}}},
 			},
 			"disabled": {device: config.DeviceConfig{ID: "disabled", Name: "Disabled", Enabled: false}},
 		},

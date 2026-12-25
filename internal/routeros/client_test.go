@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,6 +99,28 @@ func TestSystemHealthAcceptsRouterOSObjectAndArrayResponses(t *testing.T) {
 				t.Fatalf("unexpected health: %#v", health)
 			}
 		})
+	}
+}
+
+func TestSystemHealthReadsSensorsAndAcceptsDevicesWithoutAny(t *testing.T) {
+	for body, want := range map[string][]HealthSensor{
+		`[]`: nil,
+		`[{".id":"*D","name":"voltage","type":"V","value":"24.1"},{".id":"*E","name":"temperature","type":"C","value":"47"}]`: {
+			{Name: "voltage", Value: "24.1", Unit: "V"}, {Name: "temperature", Value: "47", Unit: "C"},
+		},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(body))
+		}))
+		health, err := NewClient(server.URL, "admin", "secret").SystemHealth(context.Background())
+		server.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if !slices.Equal(health.Sensors, want) {
+			t.Fatalf("%s: sensors = %#v, want %#v", body, health.Sensors, want)
+		}
 	}
 }
 
