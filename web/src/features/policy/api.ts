@@ -107,7 +107,8 @@ export type PolicyOverviewMeta = {
   setupState: string
   activeJobs: PolicyJob[]
   health: { state: string; driftState: string; mutationPaused: boolean; manualInterventionRequired: boolean; pauseReason: string }
-  driftState: string
+  /** Managed RouterOS objects changed outside the panel since the last apply. */
+  driftDifferences: number
   applied: boolean
 }
 
@@ -140,7 +141,7 @@ export function parsePolicyOverviewMeta(value: unknown): PolicyOverviewMeta {
       manualInterventionRequired: booleanValue(health.manualInterventionRequired),
       pauseReason: stringValue(health.pauseReason),
     },
-    driftState: stringValue(drift.state),
+    driftDifferences: stringValue(drift.state) === 'drifted' ? Number(drift.differences) || 0 : 0,
     applied: booleanValue(object.applied),
   }
 }

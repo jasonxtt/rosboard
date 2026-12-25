@@ -332,6 +332,11 @@ func buildDesiredForDomainWithTargetScope(ctx context.Context, repository Reposi
 	if scopeResolver != nil {
 		scope = scopeResolver()
 	}
+	if scope.Unknown {
+		// Compiling without the local networks would drop the exceptions that
+		// keep them reachable.
+		return DesiredResult{}, ErrNetworksUnknown
+	}
 	if routingDomain && routingRulesAuthoritative {
 		// Keep the global scope available for stable naming of a migrated rule
 		// that matches it, but do not use it as a runtime fallback.

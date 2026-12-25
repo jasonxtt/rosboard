@@ -1831,3 +1831,58 @@ func TestPolicyV2ScheduledRefreshRetriesAfterFailedApply(t *testing.T) {
 		t.Fatalf("source=%#v refreshes=%d", loaded, refreshes)
 	}
 }
+
+func TestPolicyV2DriftCheckReportsOutsideChangesWithoutWriting(t *testing.T) {
+	storage, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	repository := storage.PolicyRepository()
+	ctx := context.Background()
+	if err := repository.EnsureUnifiedTrafficRulesMigrated(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.SaveRoutingRule(ctx, policyv2.RoutingRule{
+		ID: "block", Name: "Block", Action: policyv2.RuleActionBlock, TargetScope: policyv2.RuleTargetScopeInternet,
+		SourceScope: &policyv2.RoutingSourceScope{Kind: policyv2.RoutingSourceIP}, Subject: policyv2.Subject{Mode: policyv2.SubjectModeSelected, Prefixes: []string{"192.0.2.9/32"}},
+		InternetInterfaces: []string{"ether1"}, Schedule: accesscontrol.AlwaysSchedule(), Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	router := newPolicyV2FakeRouter()
+	manager := policyv2.NewManager(nil)
+	if err := manager.RegisterApplier("default", &policyv2.Applier{Reader: router, Mutation: router, Repo: repository}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := manager.GenerateAndApply(ctx, "default", "structural")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job = waitPolicyV2Job(t, repository, job.ID); job.State != "committed" {
+		t.Fatalf("apply failed: %#v", job)
+	}
+	if err := manager.CheckDrift(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	if drift := manager.Drift("default"); drift.Differences != 0 || drift.CheckedAt.IsZero() {
+		t.Fatalf("fresh apply reported drift: %#v", drift)
+	}
+
+	router.mu.Lock()
+	for id := range router.objects[routeros.MenuIPFirewallFilter] {
+		delete(router.objects[routeros.MenuIPFirewallFilter], id)
+		break
+	}
+	writes, probes := router.writes, router.capabilityChecks
+	router.mu.Unlock()
+	if err := manager.CheckDrift(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	if drift := manager.Drift("default"); drift.Differences == 0 {
+		t.Fatalf("removed rule was not reported: %#v", drift)
+	}
+	if router.writes != writes || router.capabilityChecks != probes {
+		t.Fatal("the drift check wrote to the router")
+	}
+}

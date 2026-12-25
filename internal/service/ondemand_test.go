@@ -391,3 +391,17 @@ func TestOnDemandDeduplicatesConcurrentSameDeviceFetches(t *testing.T) {
 		}
 	}
 }
+
+// The policy compiler must be able to tell "not read yet" from "no networks":
+// compiling with an empty scope would remove the local network exceptions.
+func TestAccessScopeIsUnknownUntilFirstRefresh(t *testing.T) {
+	mon := &Monitor{}
+	manager := &MonitorManager{items: map[string]*managedMonitor{"home": {device: config.DeviceConfig{ID: "home", Enabled: true}, monitor: mon}}}
+	if !manager.AccessScope("home").Unknown {
+		t.Fatal("scope before the first refresh must be unknown")
+	}
+	mon.snapshot.TerminalScope.Mode = "auto"
+	if manager.AccessScope("home").Unknown {
+		t.Fatal("scope after a refresh must be known even without networks")
+	}
+}

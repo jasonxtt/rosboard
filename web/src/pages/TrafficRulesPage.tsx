@@ -727,6 +727,20 @@ export default function TrafficRulesPage() {
         </Notice>
       ) : null}
 
+      {!desiredMismatch && meta?.driftDifferences && !trackedJob && !orderDirty ? (
+        <Notice
+          tone="warn"
+          title="RouterOS 上的规则被改动过"
+          action={
+            <Button size="sm" variant="primary" loading={reviewGenerating} disabled={writeBlocked} onClick={() => void openReview()}>
+              查看差异并恢复
+            </Button>
+          }
+        >
+          有 {meta.driftDifferences} 处与面板配置不一致，相关规则可能没有生效。
+        </Notice>
+      ) : null}
+
       {trackedJob ? (
         <JobProgress
           deviceID={selectedDeviceId}
@@ -1198,7 +1212,9 @@ export default function TrafficRulesPage() {
         >
           {deleteRuleError ? <Notice tone="err">{deleteRuleError}</Notice> : null}
           <p className="pol-hint">
-            删除后将立即同步清理该规则在 RouterOS 上对应的防火墙/分流条目，不会影响其他流量规则或共享目标库。
+            {desiredMismatch
+              ? '删除后会立即清理该规则在 RouterOS 上的条目；当前还有未同步的其他变更，会一并应用。'
+              : '删除后会立即清理该规则在 RouterOS 上的条目，不影响其他流量规则和共享目标库。'}
           </p>
         </Modal>
       ) : null}

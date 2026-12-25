@@ -711,7 +711,10 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 	mon := item.monitor
 	m.mu.RUnlock()
 	if device.Enabled && mon != nil {
-		return ScopeFromTerminalScope(mon.Snapshot().TerminalScope)
+		projected := mon.Snapshot().TerminalScope
+		scope := ScopeFromTerminalScope(projected)
+		scope.Unknown = projected.Mode == ""
+		return scope
 	}
 	if !device.ManagedEnabled() {
 		return accesscontrol.Scope{}
@@ -720,6 +723,7 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 	return accesscontrol.Scope{
 		Prefixes:        append([]accesscontrol.ScopePrefix(nil), entry.scope.Prefixes...),
 		LocalInterfaces: append([]string(nil), entry.scope.LocalInterfaces...),
+		Unknown:         entry.fetchedAt.IsZero(),
 	}
 }
 

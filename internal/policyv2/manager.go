@@ -93,6 +93,7 @@ type Manager struct {
 	plans           map[string]cachedPlan
 	followUpTargets map[string]targetFollowUp
 	autoRetryAt     map[string]time.Time
+	drift           map[string]Drift
 	gate            *routeros.DeviceWriteGate
 }
 
@@ -103,7 +104,7 @@ type targetFollowUp struct {
 }
 
 func NewManager(logger *log.Logger) *Manager {
-	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), autoRetryAt: make(map[string]time.Time), gate: routeros.NewDeviceWriteGate()}
+	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), autoRetryAt: make(map[string]time.Time), drift: make(map[string]Drift), gate: routeros.NewDeviceWriteGate()}
 }
 
 func (m *Manager) Enabled() bool { return m != nil }
@@ -133,6 +134,7 @@ func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	m.appliers[deviceID] = applier
 	m.deleteDevicePlansLocked(deviceID)
 	delete(m.autoRetryAt, deviceID)
+	delete(m.drift, deviceID)
 	m.mu.Unlock()
 	// Only recover interrupted jobs from a prior process crash on initial
 	// registration and when no in-process apply currently holds the write gate.
@@ -163,6 +165,7 @@ func (m *Manager) UnregisterApplier(deviceID string) {
 	delete(m.appliers, deviceID)
 	m.deleteDevicePlansLocked(deviceID)
 	delete(m.autoRetryAt, deviceID)
+	delete(m.drift, deviceID)
 	m.mu.Unlock()
 }
 
@@ -182,6 +185,7 @@ var (
 	ErrPlanStale               = errors.New("策略计划已变化，请重新生成预览")
 	ErrPlanBlocked             = errors.New("策略计划被阻断")
 	ErrDeviceBusy              = errors.New("该设备有正在执行的策略应用任务，请等待完成")
+	ErrNetworksUnknown         = errors.New("正在读取路由器的本地网段，请几秒后重试")
 	ErrTargetListSplitRequired = errors.New("目标列表同时被策略路由和访问控制使用，需要分别应用")
 )
 
@@ -1056,10 +1060,21 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 			break
 		}
 		applier := m.ApplierFor(deviceID)
-		if applier == nil {
+		if applier == nil || (applier.Scope != nil && applier.Scope().Unknown) {
 			continue
 		}
-		if unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier); unified || hasAuto {
+		unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier)
+		// Rules that follow terminals are re-applied below, which also repairs
+		// drift. Everything else is only reported.
+		if !hasAuto && time.Since(m.Drift(deviceID).CheckedAt) >= driftCheckInterval {
+			if err := m.CheckDrift(ctx, deviceID); err != nil {
+				if m.logger != nil {
+					m.logger.Printf("policyv2 drift check device %s failed: %v", deviceID, err)
+				}
+				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+			}
+		}
+		if unified || hasAuto {
 			if hasAuto {
 				deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
 				if stateErr != nil {
@@ -1426,6 +1441,9 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 	if domain == "" {
 		domain = policyDomainForPlanKind(cached.Plan.Kind)
 	}
+	m.mu.Lock()
+	delete(m.drift, deviceID)
+	m.mu.Unlock()
 	job.State = "staging"
 	job.Phase = "staging"
 	job.StartedAt = time.Now().UTC()
