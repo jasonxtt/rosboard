@@ -2,6 +2,7 @@ import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 're
 import { Button, Card, EmptyState, Skeleton, ToastHost } from '../ui'
 import { EmptyDevicePanel } from '../features/settings'
 import { MobileNav } from './MobileNav'
+import { PageBoundary } from './PageBoundary'
 import { ShellProvider } from './ShellProvider'
 import { TopNav } from './TopNav'
 import { useShell } from './useShell'
@@ -83,15 +84,17 @@ function ShellBody() {
   const showManagementOnly = !devicesLoading && Boolean(selectedDevice?.enabled && !selectedDevice.monitoringEnabled) && MONITORING_ONLY_VIEWS.has(view)
   return (
     <main className="shell-main">
-      <Suspense fallback={<PageFallback />}>
-        {showEmptyDevice ? (
-          <EmptyDevicePanel onAdd={() => navigate('settings')} />
-        ) : showManagementOnly && selectedDevice ? (
-          <ManagementOnlyNotice deviceName={selectedDevice.name} view={view} navigate={navigate} />
-        ) : (
-          <Page key={pageKey} />
-        )}
-      </Suspense>
+      <PageBoundary key={pageKey}>
+        <Suspense fallback={<PageFallback />}>
+          {showEmptyDevice ? (
+            <EmptyDevicePanel onAdd={() => navigate('settings')} />
+          ) : showManagementOnly && selectedDevice ? (
+            <ManagementOnlyNotice deviceName={selectedDevice.name} view={view} navigate={navigate} />
+          ) : (
+            <Page />
+          )}
+        </Suspense>
+      </PageBoundary>
     </main>
   )
 }

@@ -1450,6 +1450,13 @@ func (s *Server) serveApp(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	// A tab opened before an upgrade asks for the previous build's files; the
+	// page shell in their place would be a confusing non-script response.
+	if strings.HasPrefix(cleanPath, "assets/") {
+		http.NotFound(writer, request)
+		return
+	}
+
 	index, err := fs.ReadFile(s.assets, "index.html")
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "frontend assets unavailable")
