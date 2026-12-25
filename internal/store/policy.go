@@ -913,6 +913,16 @@ func (r *PolicyRepository) SaveSourceRefresh(ctx context.Context, source policyv
 		if err != nil {
 			return err
 		}
+		if domains.Routing {
+			// Remember that this revision came from a refresh alone, so a failed
+			// automatic apply can be retried without applying a user's draft.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO policy_v2_schema_meta (key, value)
+SELECT 'auto_revision', desired_revision + 1 FROM policy_v2_device_state
+WHERE id = 1 AND (desired_revision = applied_revision OR desired_revision = (SELECT CAST(value AS INTEGER) FROM policy_v2_schema_meta WHERE key = 'auto_revision'))
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
+				return fmt.Errorf("record automatic policy revision: %w", err)
+			}
+		}
 		if err := bumpTargetConsumerDomains(ctx, tx, r.store.deviceID, domains); err != nil {
 			return err
 		}
@@ -995,8 +1005,8 @@ func (r *PolicyRepository) GetDeviceState(ctx context.Context) (policyv2.DeviceS
 	var state policyv2.DeviceState
 	var trafficIngressJSON string
 	var appliedAt, jobCreatedAt, jobStartedAt, jobFinishedAt int64
-	err := r.store.db.QueryRowContext(ctx, `SELECT lan_scope_json, desired_revision, applied_revision, applied_hash, applied_at, job_id, job_plan_id, job_state, job_phase, job_progress, job_error, job_created_at, job_started_at, job_finished_at FROM policy_v2_device_state WHERE id = 1`).Scan(
-		&trafficIngressJSON, &state.DesiredRevision, &state.AppliedRevision, &state.AppliedHash, &appliedAt,
+	err := r.store.db.QueryRowContext(ctx, `SELECT lan_scope_json, desired_revision, applied_revision, COALESCE((SELECT CAST(value AS INTEGER) FROM policy_v2_schema_meta WHERE key = 'auto_revision'), -1), applied_hash, applied_at, job_id, job_plan_id, job_state, job_phase, job_progress, job_error, job_created_at, job_started_at, job_finished_at FROM policy_v2_device_state WHERE id = 1`).Scan(
+		&trafficIngressJSON, &state.DesiredRevision, &state.AppliedRevision, &state.AutoRevision, &state.AppliedHash, &appliedAt,
 		&state.Job.ID, &state.Job.PlanID, &state.Job.State, &state.Job.Phase, &state.Job.Progress, &state.Job.Error,
 		&jobCreatedAt, &jobStartedAt, &jobFinishedAt,
 	)

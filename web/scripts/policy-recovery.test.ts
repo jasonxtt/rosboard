@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CanonicalPolicyError, type Egress, type RoutingRule } from '../src/features/policy/canonical.ts'
 import { internetEgressCandidatesOf, mutationPartialStateOf, PolicyApiError } from '../src/features/policy/api.ts'
-import { routingRuleStatus } from '../src/features/policy/ui/ruleStatus.ts'
+import { trafficRuleStatus } from '../src/features/policy/ui/ruleStatus.ts'
 
 const candidatesPayload = {
   code: 'plan_blocked',
@@ -72,13 +72,13 @@ const rule: RoutingRule = {
   revision: 1,
 }
 
-test('routingRuleStatus hides 已应用 while desired ≠ RouterOS (P1-2)', () => {
-  assert.deepEqual(routingRuleStatus(rule, egress, false), { tone: 'ok', label: '已应用' })
+test('trafficRuleStatus hides 已应用 while desired ≠ RouterOS (P1-2)', () => {
+  assert.deepEqual(trafficRuleStatus(rule, egress, false), { tone: 'ok', label: '已应用' })
   // Global desired/applied mismatch must downgrade an otherwise-applied rule.
-  assert.deepEqual(routingRuleStatus(rule, egress, true), { tone: 'warn', label: '待应用' })
+  assert.deepEqual(trafficRuleStatus(rule, egress, true), { tone: 'warn', label: '待应用' })
   // The other states are unaffected by the mismatch.
-  assert.deepEqual(routingRuleStatus({ ...rule, enabled: false }, egress, true), { tone: 'neutral', label: '已停用' })
-  assert.deepEqual(routingRuleStatus(rule, undefined, true), { tone: 'err', label: '出口缺失' })
-  assert.deepEqual(routingRuleStatus(rule, { ...egress, applied: false }, false), { tone: 'warn', label: '待应用' })
-  assert.deepEqual(routingRuleStatus(rule, { ...egress, pendingDeletion: true }, false), { tone: 'warn', label: '出口待删除' })
+  assert.deepEqual(trafficRuleStatus({ ...rule, enabled: false }, egress, true), { tone: 'neutral', label: '已停用' })
+  assert.deepEqual(trafficRuleStatus(rule, undefined, true), { tone: 'err', label: '出口缺失' })
+  assert.deepEqual(trafficRuleStatus(rule, { ...egress, applied: false }, false), { tone: 'warn', label: '待应用' })
+  assert.deepEqual(trafficRuleStatus(rule, { ...egress, pendingDeletion: true }, false), { tone: 'warn', label: '出口待删除' })
 })

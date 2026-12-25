@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Icon } from '../ui/Icon'
 import { Modal } from '../ui/Modal'
 import { useShell } from './useShell'
 import { NAV_GROUPS, NAV_ITEM_META, TOP_LEVEL_NAV, VIEW_TITLES, navGroupOf, type NavGroup } from './views'
@@ -43,7 +44,7 @@ export function MobileNav() {
                   navigate(item)
                 }}
               >
-                <span className="mega-item-ic" aria-hidden="true">{meta?.icon ?? '·'}</span>
+                <span className="mega-item-ic" aria-hidden="true">{meta ? <Icon name={meta.icon} size={15} /> : null}</span>
                 <span className="mega-item-text">
                   <b>{VIEW_TITLES[item]}</b>
                   {meta ? <small>{meta.desc}</small> : null}

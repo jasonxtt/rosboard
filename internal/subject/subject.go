@@ -121,12 +121,6 @@ func Normalize(value Subject) (Subject, error) {
 	return result, nil
 }
 
-// NormalizeSubject is an explicit alias for callers that want the operation
-// name to remain self-describing at a policy boundary.
-func NormalizeSubject(value Subject) (Subject, error) {
-	return Normalize(value)
-}
-
 func NormalizeMAC(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -219,17 +213,6 @@ func NormalizePrefix(value string) (string, error) {
 		return "", errors.New("无效的 IP 地址段")
 	}
 	return prefix.Masked().String(), nil
-}
-
-func PrefixFamily(prefix string) (string, error) {
-	parsed, err := netip.ParsePrefix(strings.TrimSpace(prefix))
-	if err != nil {
-		return "", err
-	}
-	if parsed.Addr().Is4() {
-		return FamilyIPv4, nil
-	}
-	return FamilyIPv6, nil
 }
 
 func PrefixesForFamily(prefixes []string, family string) []string {

@@ -567,3 +567,36 @@ func TestNativeRecoverPendingStartOfExitedContainerFails(t *testing.T) {
 		t.Fatalf("expected recovery to fail with exit reason, got %+v", j)
 	}
 }
+
+// A rejected submission must not leave its released lock behind: recovery
+// would take it for a held one and write next to a running policy apply.
+func TestNativeRecoverTakesTheGateAfterRejectedSubmit(t *testing.T) {
+	s, d, f := nativeFixture(t)
+	gate := routeros.NewDeviceWriteGate()
+	s.NativeGate = gate
+	f.exitOn = "exited with status 1"
+	job, err := s.Submit(context.Background(), d, gate, ActionRequest{Action: "create", RequestID: "first", Draft: draftFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1000 && job.State != "failed"; i++ {
+		time.Sleep(10 * time.Millisecond)
+		if job, err = s.NativeJob(d, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if job.State != "failed" {
+		t.Fatalf("job = %#v", job)
+	}
+	if _, err := s.Submit(context.Background(), d, gate, ActionRequest{Action: "start", TargetID: "*missing", RequestID: "second"}); err == nil {
+		t.Fatal("a submission for a missing container was accepted")
+	}
+	release, ok := gate.TryAcquire(d.ID)
+	if !ok {
+		t.Fatal("the rejected submission kept the gate")
+	}
+	defer release()
+	if _, err := s.RecoverNative(d, gate, job.ID); err == nil {
+		t.Fatal("recovery ran while another writer held the device")
+	}
+}

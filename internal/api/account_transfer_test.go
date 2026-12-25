@@ -63,7 +63,7 @@ func TestAccountTransferBoundReadOnly(t *testing.T) {
 				d.ManagedAccount.GroupName = "foreign"
 			}
 			cfg := config.Config{Path: t.TempDir() + "/config.yaml", Devices: []config.DeviceConfig{d, {ID: "other", Enabled: true}}}
-			s := NewServerWithProvisioning(cfg, service.NewMonitor(cfg, nil, nil, log.Default()), nil, nil)
+			s := NewServerWithRestart(cfg, service.NewMonitor(cfg, nil, nil, log.Default()), nil, nil)
 			req := httptest.NewRequest("GET", "/api/devices/lab/account-transfer", nil)
 			req.RemoteAddr = "127.0.0.1:1234"
 			w := httptest.NewRecorder()

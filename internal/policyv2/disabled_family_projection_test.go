@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"rosboard/internal/accesscontrol"
 	"rosboard/internal/routeros"
 )
 
@@ -18,7 +19,7 @@ func TestRoutingIPTargetsMaterializeBothFamilies(t *testing.T) {
 			add := func(id string, menu routeros.MutationMenu, phase, label string, fields map[string]string) {
 				result.Objects = append(result.Objects, DesiredObject{LogicalID: id, Menu: string(menu), Fields: fields})
 			}
-			if err := buildRoutingDesired(context.Background(), &result, add, repo, nil, "manager", "device", TrafficIngressScope{}, false, []Egress{egress}, []Source{source}, []RoutingRule{rule}, nil); err != nil {
+			if err := buildRoutingDesiredWithOptions(context.Background(), &result, add, repo, nil, "manager", "device", TrafficIngressScope{}, false, []Egress{egress}, []Source{source}, []RoutingRule{rule}, nil, accesscontrol.Scope{}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			found := map[string]bool{}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -570,10 +571,6 @@ func (s *Store) dropLegacyRecognitionTables() error {
 	return nil
 }
 
-func (s *Store) SaveInterfaceSample(ctx context.Context, at time.Time, interfaceName string, rxBps, txBps float64) error {
-	return s.SaveInterfaceSamples(ctx, at, []InterfaceSample{{Name: interfaceName, DownloadBps: rxBps, UploadBps: txBps}})
-}
-
 func (s *Store) SaveInterfaceSamples(ctx context.Context, at time.Time, samples []InterfaceSample) error {
 	if len(samples) == 0 {
 		return nil
@@ -652,11 +649,43 @@ func (s *Store) ApplyTerminalMetadata(ctx context.Context, merges []TerminalMerg
 	}
 	defer tx.Rollback()
 
+	known, err := s.knownTerminalIDsTx(ctx, tx, merges)
+	if err != nil {
+		return nil, err
+	}
 	for _, merge := range merges {
+		if !known[merge.FromID] {
+			continue
+		}
 		if err := mergeTerminalTx(ctx, tx, s.deviceID, merge.FromID, merge.ToID); err != nil {
 			return nil, err
 		}
+		known[merge.ToID] = true
 	}
+	upsertTerminal, err := tx.PrepareContext(ctx, `INSERT INTO terminals (device_id, id, mac, display_name, tracking_since, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, id) DO UPDATE SET
+		  mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE terminals.mac END,
+		  display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE terminals.display_name END,
+		  last_seen = CASE WHEN excluded.last_seen > 0 THEN excluded.last_seen ELSE terminals.last_seen END`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare terminal upsert: %w", err)
+	}
+	defer upsertTerminal.Close()
+	ensureTotals, err := tx.PrepareContext(ctx, `INSERT INTO terminal_totals (device_id, terminal_id, upload_bytes, download_bytes, tracking_since, updated_at)
+		VALUES (?, ?, 0, 0, ?, ?)
+		ON CONFLICT(device_id, terminal_id) DO NOTHING`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare terminal totals row: %w", err)
+	}
+	defer ensureTotals.Close()
+	upsertAddress, err := tx.PrepareContext(ctx, `INSERT INTO terminal_addresses (device_id, terminal_id, family, address, last_seen)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(device_id, terminal_id, family, address) DO UPDATE SET last_seen = excluded.last_seen`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare terminal address upsert: %w", err)
+	}
+	defer upsertAddress.Close()
 	ids := make([]string, 0, len(terminals))
 	for _, terminal := range terminals {
 		trackingAt := terminal.LastSeen
@@ -667,18 +696,10 @@ func (s *Store) ApplyTerminalMetadata(ctx context.Context, merges []TerminalMerg
 		if !terminal.LastSeen.IsZero() {
 			lastSeen = terminal.LastSeen.Unix()
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO terminals (device_id, id, mac, display_name, tracking_since, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(device_id, id) DO UPDATE SET
-			  mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE terminals.mac END,
-			  display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE terminals.display_name END,
-			  last_seen = CASE WHEN excluded.last_seen > 0 THEN excluded.last_seen ELSE terminals.last_seen END`,
-			s.deviceID, terminal.ID, nullIfEmpty(terminal.MAC), terminal.DisplayName, trackingAt.Unix(), lastSeen); err != nil {
+		if _, err := upsertTerminal.ExecContext(ctx, s.deviceID, terminal.ID, nullIfEmpty(terminal.MAC), terminal.DisplayName, trackingAt.Unix(), lastSeen); err != nil {
 			return nil, fmt.Errorf("upsert terminal row in batch: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO terminal_totals (device_id, terminal_id, upload_bytes, download_bytes, tracking_since, updated_at)
-			VALUES (?, ?, 0, 0, ?, ?)
-			ON CONFLICT(device_id, terminal_id) DO NOTHING`, s.deviceID, terminal.ID, trackingAt.Unix(), trackingAt.Unix()); err != nil {
+		if _, err := ensureTotals.ExecContext(ctx, s.deviceID, terminal.ID, trackingAt.Unix(), trackingAt.Unix()); err != nil {
 			return nil, fmt.Errorf("ensure terminal totals row in batch: %w", err)
 		}
 		seenAt := terminal.SeenAt
@@ -686,18 +707,12 @@ func (s *Store) ApplyTerminalMetadata(ctx context.Context, merges []TerminalMerg
 			seenAt = time.Now().UTC()
 		}
 		for _, address := range uniqueStrings(terminal.IPv4) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO terminal_addresses (device_id, terminal_id, family, address, last_seen)
-				VALUES (?, ?, 'ipv4', ?, ?)
-				ON CONFLICT(device_id, terminal_id, family, address) DO UPDATE SET last_seen = excluded.last_seen`,
-				s.deviceID, terminal.ID, address, seenAt.Unix()); err != nil {
+			if _, err := upsertAddress.ExecContext(ctx, s.deviceID, terminal.ID, "ipv4", address, seenAt.Unix()); err != nil {
 				return nil, fmt.Errorf("upsert ipv4 address in batch: %w", err)
 			}
 		}
 		for _, address := range uniqueStrings(terminal.IPv6) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO terminal_addresses (device_id, terminal_id, family, address, last_seen)
-				VALUES (?, ?, 'ipv6', ?, ?)
-				ON CONFLICT(device_id, terminal_id, family, address) DO UPDATE SET last_seen = excluded.last_seen`,
-				s.deviceID, terminal.ID, address, seenAt.Unix()); err != nil {
+			if _, err := upsertAddress.ExecContext(ctx, s.deviceID, terminal.ID, "ipv6", address, seenAt.Unix()); err != nil {
 				return nil, fmt.Errorf("upsert ipv6 address in batch: %w", err)
 			}
 		}
@@ -719,26 +734,29 @@ func (s *Store) ApplyTerminalRuntime(ctx context.Context, presence []TerminalPre
 		return nil, fmt.Errorf("begin terminal runtime batch: %w", err)
 	}
 	defer tx.Rollback()
+	updatePresence, err := tx.PrepareContext(ctx, `UPDATE terminals SET
+		state = ?,
+		online_since = CASE
+		  WHEN ? <> 'online' THEN 0
+		  WHEN state <> 'online' OR online_since = 0 THEN ?
+		  ELSE online_since END,
+		last_seen = CASE WHEN ? = 'online' THEN ? ELSE last_seen END
+		WHERE device_id = ? AND id = ?`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare terminal presence update: %w", err)
+	}
+	defer updatePresence.Close()
 	for _, item := range presence {
 		now := item.SeenAt.Unix()
 		if item.SeenAt.IsZero() {
 			now = time.Now().UTC().Unix()
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE terminals SET
-			state = ?,
-			online_since = CASE
-			  WHEN ? <> 'online' THEN 0
-			  WHEN state <> 'online' OR online_since = 0 THEN ?
-			  ELSE online_since END,
-			last_seen = CASE WHEN ? = 'online' THEN ? ELSE last_seen END
-			WHERE device_id = ? AND id = ?`, item.State, item.State, now, item.State, now, s.deviceID, item.ID); err != nil {
+		if _, err := updatePresence.ExecContext(ctx, item.State, item.State, now, item.State, now, s.deviceID, item.ID); err != nil {
 			return nil, fmt.Errorf("update terminal presence in batch: %w", err)
 		}
 	}
-	for _, snapshot := range connections {
-		if err := applyConnectionSnapshotTx(ctx, tx, s.deviceID, snapshot); err != nil {
-			return nil, err
-		}
+	if err := applyConnectionSnapshotsTx(ctx, tx, s.deviceID, connections); err != nil {
+		return nil, err
 	}
 	ids := make([]string, 0, len(presence))
 	seen := make(map[string]struct{}, len(presence))
@@ -768,10 +786,15 @@ func (s *Store) SaveTerminalHistories(ctx context.Context, histories []TerminalH
 		return fmt.Errorf("begin terminal history batch: %w", err)
 	}
 	defer tx.Rollback()
+	insert, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO terminal_history (device_id, terminal_id, ts, online_seconds, upload_bytes, download_bytes)
+		VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare terminal history batch: %w", err)
+	}
+	defer insert.Close()
 	for _, history := range histories {
 		bucket := history.At.Unix() - history.At.Unix()%60
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO terminal_history (device_id, terminal_id, ts, online_seconds, upload_bytes, download_bytes)
-			VALUES (?, ?, ?, ?, ?, ?)`, s.deviceID, history.TerminalID, bucket, history.OnlineSeconds, history.UploadBytes, history.DownloadBytes); err != nil {
+		if _, err := insert.ExecContext(ctx, s.deviceID, history.TerminalID, bucket, history.OnlineSeconds, history.UploadBytes, history.DownloadBytes); err != nil {
 			return fmt.Errorf("save terminal history in batch: %w", err)
 		}
 	}
@@ -781,86 +804,44 @@ func (s *Store) SaveTerminalHistories(ctx context.Context, histories []TerminalH
 	return nil
 }
 
-func (s *Store) UpsertTerminal(ctx context.Context, id, mac, displayName string, seenAt time.Time) error {
-	trackingAt := seenAt
-	if trackingAt.IsZero() {
-		trackingAt = time.Now().UTC()
+// knownTerminalIDsTx reports which merge sources own any stored row. Almost
+// every merge requested by a refresh finished long ago, and one set lookup is
+// far cheaper than replaying its statements.
+func (s *Store) knownTerminalIDsTx(ctx context.Context, tx *sql.Tx, merges []TerminalMerge) (map[string]bool, error) {
+	known := map[string]bool{}
+	if len(merges) == 0 {
+		return known, nil
 	}
-	lastSeen := int64(0)
-	if !seenAt.IsZero() {
-		lastSeen = seenAt.Unix()
+	ids := make([]string, 0, len(merges))
+	for _, merge := range merges {
+		ids = append(ids, merge.FromID)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	encoded, err := json.Marshal(ids)
 	if err != nil {
-		return fmt.Errorf("begin upsert terminal: %w", err)
+		return nil, fmt.Errorf("encode terminal merge sources: %w", err)
 	}
-	defer tx.Rollback()
-
-	_, err = tx.ExecContext(
-		ctx,
-		`INSERT INTO terminals (device_id, id, mac, display_name, tracking_since, last_seen)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(device_id, id) DO UPDATE SET
-		   mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE terminals.mac END,
-		   display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE terminals.display_name END,
-		   last_seen = CASE WHEN excluded.last_seen > 0 THEN excluded.last_seen ELSE terminals.last_seen END`,
-		s.deviceID,
-		id,
-		nullIfEmpty(mac),
-		displayName,
-		trackingAt.Unix(),
-		lastSeen,
-	)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT source.value FROM json_each(?2) AS source WHERE
+		EXISTS (SELECT 1 FROM terminals WHERE device_id = ?1 AND id = source.value)
+		OR EXISTS (SELECT 1 FROM terminal_totals WHERE device_id = ?1 AND terminal_id = source.value)
+		OR EXISTS (SELECT 1 FROM terminal_addresses WHERE device_id = ?1 AND terminal_id = source.value)
+		OR EXISTS (SELECT 1 FROM connection_state WHERE device_id = ?1 AND terminal_id = source.value)
+		OR source.value IN (SELECT terminal_id FROM access_rule_members WHERE device_id = ?1)
+		OR source.value IN (SELECT terminal_id FROM policy_v2_routing_rule_members)`, s.deviceID, string(encoded))
 	if err != nil {
-		return fmt.Errorf("upsert terminal row: %w", err)
+		return nil, fmt.Errorf("find terminals to merge: %w", err)
 	}
-
-	_, err = tx.ExecContext(
-		ctx,
-		`INSERT INTO terminal_totals (device_id, terminal_id, upload_bytes, download_bytes, tracking_since, updated_at)
-		 VALUES (?, ?, 0, 0, ?, ?)
-		 ON CONFLICT(device_id, terminal_id) DO NOTHING`,
-		s.deviceID,
-		id,
-		trackingAt.Unix(),
-		trackingAt.Unix(),
-	)
-	if err != nil {
-		return fmt.Errorf("ensure terminal totals row: %w", err)
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan terminal to merge: %w", err)
+		}
+		known[id] = true
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit upsert terminal: %w", err)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate terminals to merge: %w", err)
 	}
-	return nil
-}
-
-func (s *Store) UpdateTerminalPresence(ctx context.Context, id, state string, seenAt time.Time) (time.Time, time.Time, error) {
-	now := seenAt.Unix()
-	if seenAt.IsZero() {
-		now = time.Now().UTC().Unix()
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE terminals SET
-		state = ?,
-		online_since = CASE
-			WHEN ? <> 'online' THEN 0
-			WHEN state <> 'online' OR online_since = 0 THEN ?
-			ELSE online_since END,
-		last_seen = CASE WHEN ? = 'online' THEN ? ELSE last_seen END
-		WHERE device_id = ? AND id = ?`, state, state, now, state, now, s.deviceID, id)
-	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("update terminal presence: %w", err)
-	}
-	var onlineSince int64
-	var lastSeen int64
-	if err := s.db.QueryRowContext(ctx, `SELECT online_since, last_seen FROM terminals WHERE device_id = ? AND id = ?`, s.deviceID, id).Scan(&onlineSince, &lastSeen); err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("load terminal presence: %w", err)
-	}
-	var onlineAt time.Time
-	if onlineSince > 0 {
-		onlineAt = time.Unix(onlineSince, 0).UTC()
-	}
-	return onlineAt, time.Unix(lastSeen, 0).UTC(), nil
+	return known, nil
 }
 
 func mergeTerminalTx(ctx context.Context, tx *sql.Tx, deviceID, fromID, toID string) error {
@@ -966,116 +947,105 @@ func mergeTerminalTx(ctx context.Context, tx *sql.Tx, deviceID, fromID, toID str
 	return nil
 }
 
-func (s *Store) MergeTerminal(ctx context.Context, fromID, toID string) error {
-	if fromID == "" || toID == "" || fromID == toID {
+// connectionTouchInterval bounds how stale last_seen of an idle connection may
+// get. It must stay well below the connection_state retention (two hours), or
+// the baseline of a live connection would expire and its traffic be lost.
+const connectionTouchInterval = 30 * time.Minute
+
+type connectionBaseline struct {
+	terminalID               string
+	upload, download, seenAt int64
+}
+
+// applyConnectionSnapshotsTx adds the traffic since the previous snapshot to
+// the terminal totals. Baselines are read and written in the same transaction
+// as the totals, so a crash can neither lose nor double count a delta.
+func applyConnectionSnapshotsTx(ctx context.Context, tx *sql.Tx, deviceID string, snapshots []ConnectionSnapshot) error {
+	if len(snapshots) == 0 {
 		return nil
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
+	baselines, err := connectionBaselinesTx(ctx, tx, deviceID, snapshots)
 	if err != nil {
-		return fmt.Errorf("begin merge terminal: %w", err)
-	}
-	defer tx.Rollback()
-	if err := mergeTerminalTx(ctx, tx, s.deviceID, fromID, toID); err != nil {
 		return err
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit merge terminal: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) ReplaceTerminalAddresses(ctx context.Context, terminalID string, ipv4, ipv6 []string, seenAt time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin replace addresses: %w", err)
-	}
-	defer tx.Rollback()
-
-	for _, address := range uniqueStrings(ipv4) {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO terminal_addresses (device_id, terminal_id, family, address, last_seen)
-			 VALUES (?, ?, 'ipv4', ?, ?)
-			 ON CONFLICT(device_id, terminal_id, family, address) DO UPDATE SET last_seen = excluded.last_seen`,
-			s.deviceID,
-			terminalID,
-			address,
-			seenAt.Unix(),
-		); err != nil {
-			return fmt.Errorf("upsert ipv4 address: %w", err)
-		}
-	}
-	for _, address := range uniqueStrings(ipv6) {
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO terminal_addresses (device_id, terminal_id, family, address, last_seen)
-			 VALUES (?, ?, 'ipv6', ?, ?)
-			 ON CONFLICT(device_id, terminal_id, family, address) DO UPDATE SET last_seen = excluded.last_seen`,
-			s.deviceID,
-			terminalID,
-			address,
-			seenAt.Unix(),
-		); err != nil {
-			return fmt.Errorf("upsert ipv6 address: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit replace addresses: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) ApplyConnectionSnapshot(ctx context.Context, connKey, terminalID string, currentUploadBytes, currentDownloadBytes int64, seenAt time.Time) error {
-	return s.ApplyConnectionSnapshots(ctx, []ConnectionSnapshot{{Key: connKey, TerminalID: terminalID, UploadBytes: currentUploadBytes, DownloadBytes: currentDownloadBytes, SeenAt: seenAt}})
-}
-
-func applyConnectionSnapshotTx(ctx context.Context, tx *sql.Tx, deviceID string, snapshot ConnectionSnapshot) error {
-	var previousUpload, previousDownload int64
-	err := tx.QueryRowContext(ctx, `SELECT upload_bytes, download_bytes FROM connection_state WHERE device_id = ? AND conn_key = ?`, deviceID, snapshot.Key).Scan(&previousUpload, &previousDownload)
-	switch err {
-	case nil:
-	case sql.ErrNoRows:
-		previousUpload, previousDownload = snapshot.UploadBytes, snapshot.DownloadBytes
-	default:
-		return fmt.Errorf("load connection state: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE terminal_totals SET upload_bytes = upload_bytes + ?, download_bytes = download_bytes + ?, updated_at = ? WHERE device_id = ? AND terminal_id = ?`, nonNegativeDelta(previousUpload, snapshot.UploadBytes), nonNegativeDelta(previousDownload, snapshot.DownloadBytes), snapshot.SeenAt.Unix(), deviceID, snapshot.TerminalID); err != nil {
-		return fmt.Errorf("update terminal totals from connection: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO connection_state (device_id, conn_key, terminal_id, upload_bytes, download_bytes, last_seen)
+	upsert, err := tx.PrepareContext(ctx, `INSERT INTO connection_state (device_id, conn_key, terminal_id, upload_bytes, download_bytes, last_seen)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, conn_key) DO UPDATE SET
 		  terminal_id = excluded.terminal_id,
 		  upload_bytes = excluded.upload_bytes,
 		  download_bytes = excluded.download_bytes,
-		  last_seen = excluded.last_seen`, deviceID, snapshot.Key, snapshot.TerminalID, snapshot.UploadBytes, snapshot.DownloadBytes, snapshot.SeenAt.Unix()); err != nil {
-		return fmt.Errorf("upsert connection state: %w", err)
+		  last_seen = excluded.last_seen`)
+	if err != nil {
+		return fmt.Errorf("prepare connection state upsert: %w", err)
+	}
+	defer upsert.Close()
+
+	type traffic struct{ upload, download, seenAt int64 }
+	deltas := map[string]traffic{}
+	for _, snapshot := range snapshots {
+		seenAt := snapshot.SeenAt.Unix()
+		current := connectionBaseline{terminalID: snapshot.TerminalID, upload: snapshot.UploadBytes, download: snapshot.DownloadBytes, seenAt: seenAt}
+		previous, exists := baselines[snapshot.Key]
+		delta := deltas[snapshot.TerminalID]
+		if exists {
+			delta.upload += nonNegativeDelta(previous.upload, current.upload)
+			delta.download += nonNegativeDelta(previous.download, current.download)
+		}
+		delta.seenAt = seenAt
+		deltas[snapshot.TerminalID] = delta
+
+		age := time.Duration(seenAt-previous.seenAt) * time.Second
+		previous.seenAt = seenAt
+		if exists && previous == current && age < connectionTouchInterval {
+			continue
+		}
+		if _, err := upsert.ExecContext(ctx, deviceID, snapshot.Key, current.terminalID, current.upload, current.download, seenAt); err != nil {
+			return fmt.Errorf("upsert connection state: %w", err)
+		}
+		baselines[snapshot.Key] = current
+	}
+
+	addTraffic, err := tx.PrepareContext(ctx, `UPDATE terminal_totals SET upload_bytes = upload_bytes + ?, download_bytes = download_bytes + ?, updated_at = ? WHERE device_id = ? AND terminal_id = ?`)
+	if err != nil {
+		return fmt.Errorf("prepare terminal totals update: %w", err)
+	}
+	defer addTraffic.Close()
+	for terminalID, delta := range deltas {
+		if _, err := addTraffic.ExecContext(ctx, delta.upload, delta.download, delta.seenAt, deviceID, terminalID); err != nil {
+			return fmt.Errorf("update terminal totals from connections: %w", err)
+		}
 	}
 	return nil
 }
 
-func (s *Store) ApplyConnectionSnapshots(ctx context.Context, snapshots []ConnectionSnapshot) error {
-	if len(snapshots) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin apply connection snapshots: %w", err)
-	}
-	defer tx.Rollback()
+func connectionBaselinesTx(ctx context.Context, tx *sql.Tx, deviceID string, snapshots []ConnectionSnapshot) (map[string]connectionBaseline, error) {
+	keys := make([]string, 0, len(snapshots))
 	for _, snapshot := range snapshots {
-		if err := applyConnectionSnapshotTx(ctx, tx, s.deviceID, snapshot); err != nil {
-			return err
+		keys = append(keys, snapshot.Key)
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return nil, fmt.Errorf("encode connection keys: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT conn_key, terminal_id, upload_bytes, download_bytes, last_seen
+		FROM connection_state WHERE device_id = ? AND conn_key IN (SELECT value FROM json_each(?))`, deviceID, string(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("load connection state: %w", err)
+	}
+	defer rows.Close()
+	baselines := make(map[string]connectionBaseline, len(snapshots))
+	for rows.Next() {
+		var key string
+		var baseline connectionBaseline
+		if err := rows.Scan(&key, &baseline.terminalID, &baseline.upload, &baseline.download, &baseline.seenAt); err != nil {
+			return nil, fmt.Errorf("scan connection state: %w", err)
 		}
+		baselines[key] = baseline
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit apply connection snapshots: %w", err)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate connection state: %w", err)
 	}
-	return nil
+	return baselines, nil
 }
 
 func (s *Store) terminalTotalsTx(ctx context.Context, tx *sql.Tx, ids []string) (map[string]TerminalTotal, error) {
@@ -1122,72 +1092,12 @@ func (s *Store) terminalTotalsTx(ctx context.Context, tx *sql.Tx, ids []string) 
 }
 
 func (s *Store) TerminalTotals(ctx context.Context, ids []string) (map[string]TerminalTotal, error) {
-	result := make(map[string]TerminalTotal, len(ids))
-	if len(ids) == 0 {
-		return result, nil
-	}
-
-	query := fmt.Sprintf(
-		`SELECT tt.terminal_id, tt.upload_bytes, tt.download_bytes, tt.tracking_since,
-		        COALESCE(t.display_name, ''), COALESCE(t.custom_name, ''),
-		        COALESCE(t.state, 'offline'), COALESCE(t.online_since, 0), COALESCE(t.last_seen, 0)
-		 FROM terminal_totals tt
-		 LEFT JOIN terminals t ON t.device_id = tt.device_id AND t.id = tt.terminal_id
-		 WHERE tt.device_id = ? AND tt.terminal_id IN (%s)`,
-		placeholders(len(ids)),
-	)
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, s.deviceID)
-	for _, id := range ids {
-		args = append(args, id)
-	}
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, fmt.Errorf("query terminal totals: %w", err)
+		return nil, fmt.Errorf("begin read terminal totals: %w", err)
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var id string
-		var total TerminalTotal
-		var trackingSince, onlineSince, lastSeen int64
-		if err := rows.Scan(&id, &total.UploadBytes, &total.DownloadBytes, &trackingSince, &total.AutoName, &total.CustomName, &total.State, &onlineSince, &lastSeen); err != nil {
-			return nil, fmt.Errorf("scan terminal totals: %w", err)
-		}
-		total.TrackingSince = time.Unix(trackingSince, 0).UTC()
-		if onlineSince > 0 {
-			total.OnlineSince = time.Unix(onlineSince, 0).UTC()
-		}
-		if lastSeen > 0 {
-			total.LastSeen = time.Unix(lastSeen, 0).UTC()
-		}
-		result[id] = total
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate terminal totals: %w", err)
-	}
-
-	return result, nil
-}
-
-func (s *Store) SaveTerminalHistory(ctx context.Context, terminalID string, at time.Time, onlineSeconds, uploadBytes, downloadBytes int64) error {
-	bucket := at.Unix() - at.Unix()%60
-	_, err := s.db.ExecContext(
-		ctx,
-		`INSERT OR REPLACE INTO terminal_history (device_id, terminal_id, ts, online_seconds, upload_bytes, download_bytes)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		s.deviceID,
-		terminalID,
-		bucket,
-		onlineSeconds,
-		uploadBytes,
-		downloadBytes,
-	)
-	if err != nil {
-		return fmt.Errorf("save terminal history: %w", err)
-	}
-	return nil
+	defer tx.Rollback()
+	return s.terminalTotalsTx(ctx, tx, ids)
 }
 
 func (s *Store) TerminalHistory(ctx context.Context, terminalID string, limit int) ([]model.TerminalHistoryEntry, error) {
@@ -1219,31 +1129,6 @@ func (s *Store) TerminalHistory(ctx context.Context, terminalID string, limit in
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate terminal history: %w", err)
-	}
-	return result, nil
-}
-
-func (s *Store) TerminalHistories(ctx context.Context, terminalIDs []string, limit int) (map[string][]model.TerminalHistoryEntry, error) {
-	result := make(map[string][]model.TerminalHistoryEntry, len(terminalIDs))
-	if len(terminalIDs) == 0 || limit <= 0 {
-		return result, nil
-	}
-	seen := make(map[string]bool, len(terminalIDs))
-	for _, id := range terminalIDs {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		// Apply the limit in SQLite, using (device_id, terminal_id, ts).
-		// Scanning every retained row and discarding extras holds the device's
-		// only connection long enough to starve realtime sampling.
-		history, err := s.TerminalHistory(ctx, id, limit)
-		if err != nil {
-			return nil, fmt.Errorf("query terminal histories: %w", err)
-		}
-		if len(history) > 0 {
-			result[id] = history
-		}
 	}
 	return result, nil
 }
@@ -1389,7 +1274,7 @@ func (s *Store) ResetAll(ctx context.Context) error {
 		"policy_v2_routing_rule_prefixes", "policy_v2_routing_rule_members", "policy_v2_routing_rule_targets", "policy_v2_routing_rules",
 		"policy_v2_source_rules", "policy_v2_source_versions", "policy_v2_sources",
 		"policy_v2_egress_families", "policy_v2_egresses",
-		"policy_v2_schema_meta",
+		"policy_v2_schema_meta", "policy_v2_fasttrack",
 	} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return fmt.Errorf("reset %s: %w", table, err)
@@ -1428,7 +1313,7 @@ func (s *Store) resetClosedDeviceDatabase(ctx context.Context, path string) erro
 		"policy_v2_routing_rule_prefixes", "policy_v2_routing_rule_members", "policy_v2_routing_rule_targets", "policy_v2_routing_rules",
 		"policy_v2_source_rules", "policy_v2_source_versions", "policy_v2_sources",
 		"policy_v2_egress_families", "policy_v2_egresses",
-		"policy_v2_schema_meta",
+		"policy_v2_schema_meta", "policy_v2_fasttrack",
 	}
 	for _, table := range tables {
 		if _, err := db.ExecContext(ctx, `DELETE FROM `+table); err != nil {

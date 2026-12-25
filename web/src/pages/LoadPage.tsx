@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { LoadLineChart, type LoadMetric } from '../charts/LoadLineChart'
-import { formatBitRate } from '../lib/format'
+import { formatBitRate, formatCount } from '../lib/format'
 import type { LoadSample } from '../lib/types'
 import { useShell } from '../shell/useShell'
 import { Card, EmptyState, SegTabs, Skeleton } from '../ui'
@@ -20,7 +20,7 @@ type MetricSpec = {
   key: string
   title: string
   metric: LoadMetric
-  tone: 'accent' | 'ok' | 'accent2' | 'warn' | 'err'
+  tone: 'accent' | 'accent2'
   format: (value: number) => string
   /** derive the plotted value from a sample (default: sample[metric]) */
   value?: (sample: LoadSample) => number
@@ -30,14 +30,15 @@ const percent = (value: number) => `${value.toFixed(1)}%`
 
 const METRICS: MetricSpec[] = [
   { key: 'cpu', title: 'CPU 使用率', metric: 'cpuLoadPercent', tone: 'accent', format: percent },
-  { key: 'memory', title: '内存使用率', metric: 'memoryUsedPercent', tone: 'ok', format: percent },
-  { key: 'storage', title: '存储使用率', metric: 'storageUsedPercent', tone: 'accent2', format: percent },
-  { key: 'terminals', title: '在线终端', metric: 'onlineTerminalCount', tone: 'warn', format: (value) => `${Math.round(value)} 台` },
+  { key: 'memory', title: '内存使用率', metric: 'memoryUsedPercent', tone: 'accent', format: percent },
+  { key: 'storage', title: '存储使用率', metric: 'storageUsedPercent', tone: 'accent', format: percent },
+  { key: 'terminals', title: '在线终端', metric: 'onlineTerminalCount', tone: 'accent2', format: (value) => `${Math.round(value)} 台` },
+  { key: 'connections', title: '活动连接', metric: 'connectionCount', tone: 'accent2', format: formatCount },
   {
     key: 'throughput',
     title: '总吞吐',
     metric: 'uploadBps',
-    tone: 'err',
+    tone: 'accent2',
     format: formatBitRate,
     value: (sample) => sample.uploadBps + sample.downloadBps,
   },
@@ -88,13 +89,13 @@ export default function LoadPage() {
         <div className="load-grid">
           {METRICS.map((spec) => (
             <Card key={spec.key} title={spec.title}>
-              <Skeleton height={140} />
+              <Skeleton height={160} />
             </Card>
           ))}
         </div>
       ) : error && !hasAnySamples ? (
         <Card>
-          <EmptyState icon="⚠️" title="负载历史读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="负载历史读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : (
         <div className="load-grid">
@@ -115,7 +116,7 @@ export default function LoadPage() {
                   ) : null
                 }
               >
-                <LoadLineChart samples={chartSamples} metric={spec.metric} tone={spec.tone} height={140} formatValue={spec.format} ariaLabel={`${spec.title}历史趋势`} />
+                <LoadLineChart samples={chartSamples} metric={spec.metric} tone={spec.tone} height={160} formatValue={spec.format} ariaLabel={`${spec.title}历史趋势`} />
               </Card>
             )
           })}

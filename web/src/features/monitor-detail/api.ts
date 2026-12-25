@@ -176,7 +176,8 @@ export function parseTerminalDetail(value: unknown): TerminalDetail {
     terminal: parseTerminal(o.terminal),
     ratesUpdatedAt: safeString(o.ratesUpdatedAt),
     connections: safeArray<unknown>(o.connections).map(parseConnection),
-    history: safeArray<unknown>(o.history).map(parseHistoryEntry),
+    // The API lists newest first; the page reads snapshots chronologically.
+    history: safeArray<unknown>(o.history).map(parseHistoryEntry).reverse(),
     capabilities: safeArray<unknown>(o.capabilities).map((raw) => {
       const capability = safeObject(raw)
       return { tab: safeString(capability.tab), status: safeString(capability.status), details: safeString(capability.details) }

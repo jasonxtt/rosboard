@@ -15,7 +15,7 @@ export function EmptyDevicePanel({ onAdd }: EmptyDevicePanelProps) {
   return (
     <Card>
       <EmptyState
-        icon="📡"
+        icon="router"
         title="尚未添加 RouterOS 设备"
         description="添加设备后，这里会自动开始显示监控内容。支持脚本快速接入或手动填写账号，保存前自动检测连接与范围。"
         actionLabel="添加 RouterOS 设备"

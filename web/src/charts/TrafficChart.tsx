@@ -3,7 +3,7 @@ import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import type { ChartWindow, RateSample } from '../lib/types'
 import { formatBitRate } from '../lib/format'
-import { areaGradient, chartFont, formatHHMM, formatHHMMSS, lineGradient, usePalette, withAlpha, type ChartPalette } from './chartRuntime'
+import { areaGradient, chartFont, formatHHMM, formatHHMMSS, lineGradient, measureAxisSize, usePalette, withAlpha, withGaps, type ChartPalette } from './chartRuntime'
 
 type TrafficChartProps = {
   samples: RateSample[]
@@ -13,30 +13,16 @@ type TrafficChartProps = {
   ariaLabel?: string
 }
 
-type AlignedTriple = [number[], number[], number[]]
+type AlignedTriple = [number[], Array<number | null>, Array<number | null>]
 
 type Readout = { download: number; upload: number }
-
-/** Shared 2d context for measuring axis label widths. */
-let measureCtx: CanvasRenderingContext2D | null = null
-
-/** Adaptive y-axis width: never clips labels like "100.0 Mbps" (uPlot calls
-   this on each redraw with the formatted tick labels). */
-function measureAxisSize(_self: uPlot, values: string[] | null): number {
-  if (!values || values.length === 0) return 48
-  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
-  if (!measureCtx) return 72
-  measureCtx.font = chartFont
-  const widest = Math.max(...values.map((label) => measureCtx!.measureText(label).width))
-  return Math.ceil(widest) + 18
-}
 
 function alignSamples(samples: RateSample[]): AlignedTriple {
   const sorted = samples
     .map((sample) => ({ ts: Date.parse(sample.timestamp) / 1000, down: sample.downloadBps, up: sample.uploadBps }))
     .filter((sample) => Number.isFinite(sample.ts))
     .sort((a, b) => a.ts - b.ts)
-  return [sorted.map((s) => s.ts), sorted.map((s) => s.down), sorted.map((s) => s.up)]
+  return withGaps(sorted.map((s) => s.ts), [sorted.map((s) => s.down), sorted.map((s) => s.up)]) as AlignedTriple
 }
 
 function buildOptions(

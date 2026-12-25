@@ -686,9 +686,7 @@ export function TrafficRuleModal({ deviceID, rule, context, onClose, onApplied }
                 <label className={`pol-choice${targetScope === 'internet' ? ' pol-choice-active' : ''}`}>
                   <input type="radio" checked={targetScope === 'internet'} disabled={busy} onChange={() => setTargetScope('internet')} />
                   <span>
-                    <strong>
-                      整个互联网 <Badge tone="accent">自动排除内网</Badge>
-                    </strong>
+                    <strong>整个互联网</strong>
                     <small>匹配全部公网目标；自动排除私网/局域网段与路由器自身，不影响内网互通。</small>
                   </span>
                 </label>

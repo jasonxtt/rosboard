@@ -44,7 +44,7 @@ export default function AdminSetupPage({ onComplete }: { onComplete: () => void 
           </span>
           <div>
             <h1>创建管理员</h1>
-            <p className="muted">第一步：设置用于持续登录 rosboard 的唯一管理员账号。</p>
+            <p className="muted">第一步：设置登录面板的管理员账号。</p>
           </div>
         </div>
         {error ? <p className="startup-error">{error}</p> : null}

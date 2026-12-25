@@ -108,6 +108,9 @@ type ScopePrefix struct {
 type Scope struct {
 	Prefixes        []ScopePrefix `json:"prefixes"`
 	LocalInterfaces []string      `json:"localInterfaces,omitempty"`
+	// Unknown means the router's networks have not been read yet, which is
+	// different from a router without any.
+	Unknown bool `json:"-"`
 }
 
 // InternetEgressCandidate is an interface that the operator may explicitly
@@ -118,11 +121,6 @@ type InternetEgressCandidate struct {
 	Type      string `json:"type"`
 	Running   bool   `json:"running"`
 	Reason    string `json:"reason,omitempty"`
-}
-
-func (scope Scope) HasFamily(family string) bool {
-	_, ok := scope.PrefixesForFamily(family)
-	return ok
 }
 
 // PrefixesForFamily returns the canonical, trusted local prefixes for one

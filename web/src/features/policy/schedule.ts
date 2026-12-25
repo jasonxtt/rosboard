@@ -64,10 +64,6 @@ export function accessScheduleSummary(schedule: AccessSchedule): string {
   return schedule.windows.length > 1 ? `${summary}，另有 ${schedule.windows.length - 1} 个时间段` : summary
 }
 
-export function accessScheduleWindowLabel(window: AccessTimeWindow): string {
-  return `${formatDays(window.days)} ${window.start}–${window.end}`
-}
-
 function parseClock(value: string): number | null {
   if (!/^\d{2}:\d{2}$/.test(value)) return null
   const hour = Number(value.slice(0, 2))

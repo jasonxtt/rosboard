@@ -201,16 +201,27 @@ func (c *Client) SystemHealth(ctx context.Context) (SystemHealth, error) {
 	if err := c.getJSON(ctx, "/rest/system/health", &payload); err != nil {
 		return SystemHealth{}, err
 	}
-	var entries []SystemHealth
-	if err := json.Unmarshal(payload, &entries); err == nil {
-		if len(entries) == 0 {
-			return SystemHealth{}, errors.New("system health: empty response")
+	type row struct {
+		HealthSensor
+		State            string `json:"state"`
+		StateAfterReboot string `json:"state-after-reboot"`
+	}
+	var rows []row
+	if err := json.Unmarshal(payload, &rows); err != nil {
+		var single row
+		if err := json.Unmarshal(payload, &single); err != nil {
+			return SystemHealth{}, fmt.Errorf("decode system health response: %w", err)
 		}
-		return entries[0], nil
+		rows = []row{single}
 	}
 	var health SystemHealth
-	if err := json.Unmarshal(payload, &health); err != nil {
-		return SystemHealth{}, fmt.Errorf("decode system health response: %w", err)
+	for _, entry := range rows {
+		if entry.State != "" {
+			health.State, health.StateAfterReboot = entry.State, entry.StateAfterReboot
+		}
+		if entry.Name != "" && entry.Value != "" {
+			health.Sensors = append(health.Sensors, entry.HealthSensor)
+		}
 	}
 	return health, nil
 }
@@ -312,15 +323,30 @@ func (c *Client) IPv6Neighbors(ctx context.Context) ([]IPv6Neighbor, error) {
 	return payload, err
 }
 
+// connectionProperties matches FirewallConnection. The connection table is the
+// largest response the router serves and is read every second while terminals
+// are on screen, so the router should not serialize fields nobody reads.
+const connectionProperties = ".id,protocol,src-address,src-port,dst-address,dst-port,reply-src-address,reply-src-port,reply-dst-address,reply-dst-port,orig-bytes,repl-bytes,orig-rate,repl-rate,assured,seen-reply,connection-mark,routing-mark"
+
 func (c *Client) FirewallConnectionsV4(ctx context.Context) ([]FirewallConnection, error) {
-	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ip/firewall/connection", &payload)
-	return payload, err
+	return c.firewallConnections(ctx, "/rest/ip/firewall/connection")
 }
 
 func (c *Client) FirewallConnectionsV6(ctx context.Context) ([]FirewallConnection, error) {
+	return c.firewallConnections(ctx, "/rest/ipv6/firewall/connection")
+}
+
+// firewallConnections falls back to the plain listing on 404: RouterOS 7.23
+// sometimes answers a field-limited read that way when connections expire while
+// it is listing them.
+func (c *Client) firewallConnections(ctx context.Context, path string) ([]FirewallConnection, error) {
 	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ipv6/firewall/connection", &payload)
+	err := c.getJSON(ctx, path+"?.proplist="+connectionProperties, &payload)
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		payload = nil
+		err = c.getJSON(ctx, path, &payload)
+	}
 	return payload, err
 }
 

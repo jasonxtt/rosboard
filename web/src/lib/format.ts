@@ -27,6 +27,14 @@ export function formatBitRate(bps: number): string {
   return `${value} ${unit}`
 }
 
+/** RouterOS queue rate: 「upload/download」 for simple queues, one number for queue trees. */
+export function formatQueueRate(rate: string): string {
+  const parts = rate.split('/')
+  if (!rate || parts.some((part) => !/^\d+$/.test(part))) return rate || '-'
+  const [first, second] = parts.map((part) => formatBitRate(Number(part)))
+  return second === undefined ? first : `↑ ${first} · ↓ ${second}`
+}
+
 /** bytes → B/KB/MB/GB/TB (1024-based). */
 export function splitBytes(bytes: number): UnitValue {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -42,12 +50,6 @@ export function splitBytes(bytes: number): UnitValue {
 export function formatBytes(bytes: number): string {
   const { value, unit } = splitBytes(bytes)
   return `${value} ${unit}`
-}
-
-/** bytes per second → 「数值 + B/s|KB/s|…」 */
-export function formatByteRate(bytesPerSecond: number): string {
-  const { value, unit } = splitBytes(bytesPerSecond)
-  return `${value} ${unit}/s`
 }
 
 /** 0..100 → 「34%」; non-finite input renders as 0%. */
@@ -112,22 +114,35 @@ export function formatClock(iso: string): string {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-/** RouterOS uptime text (「1w2d」/「4:05:06」) → readable Chinese, passes through unknown shapes. */
+/** RouterOS uptime text (「3w2d4h12m33s」/「1w2d04:05:06」/「04:05:06」) → readable Chinese, passes through unknown shapes. */
 export function formatUptime(uptime: string): string {
   const text = uptime.trim()
+  const match = /^(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+):(\d+):(\d+))?$/.exec(text)
   if (!text) return '-'
-  const match = /^(?:(\d+)w)?(?:(\d+)d)?([\d:]+)?$/.exec(text)
   if (!match) return text
-  const weeks = Number(match[1] ?? 0)
-  const days = Number(match[2] ?? 0)
-  const totalDays = weeks * 7 + days
-  const hms = match[3] ?? ''
-  const hours = Number(hms.split(':')[0] ?? 0)
-  if (totalDays > 0) return hours > 0 ? `${totalDays} 天 ${hours} 小时` : `${totalDays} 天`
-  if (hms) {
-    const parts = hms.split(':').map(Number)
-    if (parts.length === 3) return `${parts[0]} 小时 ${parts[1]} 分`
-    if (parts.length === 2) return `${parts[0]} 分 ${parts[1]} 秒`
-  }
-  return text
+  const part = (index: number) => Number(match[index] ?? 0)
+  return formatDuration(
+    (part(1) * 7 + part(2)) * 86400 + (part(3) + part(6)) * 3600 + (part(4) + part(7)) * 60 + part(5) + part(8),
+  )
+}
+
+const SENSOR_LABELS: Array<[RegExp, string]> = [
+  [/^cpu-temperature/, 'CPU 温度'],
+  [/^board-temperature/, '主板温度'],
+  [/^(switch|phy|sfp)-temperature/, '交换芯片温度'],
+  [/temperature/, '温度'],
+  [/^fan-?state/, '风扇状态'],
+  [/fan/, '风扇转速'],
+  [/voltage/, '电压'],
+  [/current/, '电流'],
+  [/power/, '功耗'],
+]
+
+const SENSOR_UNITS: Record<string, string> = { C: '°C', RPM: ' 转/分', V: ' V', A: ' A', W: ' W' }
+
+/** RouterOS health row → 「CPU 温度 / 47°C」; a trailing index in the name is kept. */
+export function describeSensor(sensor: { name: string; value: string; unit: string }): { label: string; value: string } {
+  const label = SENSOR_LABELS.find(([pattern]) => pattern.test(sensor.name))?.[1] ?? sensor.name
+  const index = /(\d+)(?:-\w+)?$/.exec(sensor.name)?.[1]
+  return { label: index && label !== sensor.name ? `${label} ${index}` : label, value: `${sensor.value}${SENSOR_UNITS[sensor.unit] ?? ''}` }
 }

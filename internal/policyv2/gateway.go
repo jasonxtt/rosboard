@@ -84,14 +84,6 @@ func ResolveGateway(ctx context.Context, reader PolicyReader, family EgressFamil
 	return resolution, nil
 }
 
-func gatewayIPMatchesFamily(value string, family AddressFamily) bool {
-	addr, ok := parseGatewayAddr(value)
-	if !ok {
-		return false
-	}
-	return (family == FamilyIPv4 && addr.Is4()) || (family == FamilyIPv6 && !addr.Is4())
-}
-
 func routeGatewayIP(route WANRoute, family AddressFamily) string {
 	if gateway := parseGatewayIP(route.Gateway, family); gateway != "" {
 		return gateway

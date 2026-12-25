@@ -262,12 +262,6 @@
   font-size: var(--text-sm);
 }
 
-.device-archive-hint {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-
 .device-row-archive {
   color: var(--err);
 }
@@ -857,10 +851,6 @@
   .device-row-actions {
     width: 100%;
     justify-content: flex-end;
-  }
-
-  .device-archive-hint {
-    display: none;
   }
 
   .device-row-actions .icon-btn,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Badge, Button, Field, Input, Select, Skeleton } from '../../ui'
+import { Badge, Button, Field, Icon, Input, Select, Skeleton } from '../../ui'
 import { ApiError, errorMessage } from '../../lib/api'
 import {
   createDevice,
@@ -273,7 +273,7 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy 
                   title={passwordVisible ? '隐藏密码' : '显示密码'}
                   onClick={() => setPasswordVisible((visible) => !visible)}
                 >
-                  {passwordVisible ? '🙈' : '👁'}
+                  <Icon name={passwordVisible ? 'eyeOff' : 'eye'} />
                 </button>
               </span>
             </Field>
@@ -336,7 +336,7 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy 
                     )}
                     {(snapshotTraffic?.warnings ?? []).map((warning) => (
                       <p key={warning} className="verify-warning-line">
-                        ⚠ {warning}
+                        <Icon name="alert" size={13} /> {warning}
                       </p>
                     ))}
                   </section>
@@ -378,7 +378,7 @@ export function ManualAddWizard({ device, onSaved, onCancelEdit, onDelete, busy 
                     ) : null}
                     {(snapshotTerminal?.warnings ?? []).map((warning) => (
                       <p key={warning} className="verify-warning-line">
-                        ⚠ {warning}
+                        <Icon name="alert" size={13} /> {warning}
                       </p>
                     ))}
                   </section>

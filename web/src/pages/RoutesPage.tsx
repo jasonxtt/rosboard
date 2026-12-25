@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { formatCount } from '../lib/format'
 import type { RouteStat } from '../lib/types'
 import { useShell } from '../shell/useShell'
-import { Badge, Card, DataTable, EmptyState, SegTabs, Skeleton, StatusDot, Toggle, type TableColumn } from '../ui'
+import { Badge, Card, DataTable, EmptyState, Icon, SegTabs, Skeleton, StatusDot, Toggle, type TableColumn } from '../ui'
 import { fetchRoutes } from '../features/monitor-detail/api'
 import { useMonitorResource } from '../features/monitor-detail/hooks'
 import './monitor-common.css'
@@ -119,7 +119,8 @@ export default function RoutesPage() {
   }
 
   const all = routes ?? []
-  const disabledCount = all.filter((item) => item.disabled).length
+  const inTab = all.filter((item) => (item.kind === 'rule') === (tab === 'rules'))
+  const disabledCount = inTab.filter((item) => item.disabled).length
   const visible = hideDisabled ? all.filter((item) => !item.disabled) : all
   const rules = useMemo(() => visible.filter((item) => item.kind === 'rule'), [visible])
   const routeItems = useMemo(() => visible.filter((item) => item.kind !== 'rule'), [visible])
@@ -162,7 +163,7 @@ export default function RoutesPage() {
           <span>隐藏已禁用</span>
         </label>
         <span className="faint num routes-count">
-          显示 {visible.length} / {all.length} 条{disabledCount ? `，已禁用 ${disabledCount}` : ''}
+          显示 {tab === 'rules' ? rules.length : routeItems.length} / {inTab.length} 条{disabledCount ? `，已禁用 ${disabledCount}` : ''}
         </span>
       </div>
 
@@ -174,16 +175,16 @@ export default function RoutesPage() {
         </Card>
       ) : error && !routes ? (
         <Card>
-          <EmptyState icon="⚠️" title="路由数据读取失败" description={error} actionLabel="重试" onAction={reload} />
+          <EmptyState icon="alert" title="路由数据读取失败" description={error} actionLabel="重试" onAction={reload} />
         </Card>
       ) : !hasAny ? (
         <Card>
-          <EmptyState icon="🛣️" title="当前没有可读取的路由或分流状态" description="面板尚未从 RouterOS 采集到路由规则或路由表数据。" />
+          <EmptyState icon="split" title="当前没有可读取的路由或分流状态" description="面板尚未从 RouterOS 采集到路由规则或路由表数据。" />
         </Card>
       ) : currentRowsEmpty ? (
         <Card>
           <EmptyState
-            icon="🛣️"
+            icon="split"
             title={hideDisabled ? '已隐藏全部禁用条目' : tab === 'rules' ? '当前没有路由规则' : '当前没有路由表条目'}
             description={hideDisabled ? '关闭「隐藏已禁用」可查看全部条目。' : 'RouterOS 未报告该类型的条目。'}
           />
@@ -201,7 +202,7 @@ export default function RoutesPage() {
             <Card key={table} className="routes-group-card">
               <button type="button" className="routes-group-head" aria-expanded={!isCollapsed} onClick={() => toggleGroup(table)}>
                 <span className={`routes-group-chevron${isCollapsed ? ' routes-group-chevron-collapsed' : ''}`} aria-hidden="true">
-                  ▾
+                  <Icon name="chevronDown" size={14} />
                 </span>
                 <strong>路由表 {table}</strong>
                 <span className="faint num">

@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"rosboard/internal/accesscontrol"
-	"rosboard/internal/ownership"
 	"rosboard/internal/routeros"
 )
 
@@ -93,6 +92,8 @@ type Manager struct {
 	appliers        map[string]*Applier
 	plans           map[string]cachedPlan
 	followUpTargets map[string]targetFollowUp
+	autoRetryAt     map[string]time.Time
+	drift           map[string]Drift
 	gate            *routeros.DeviceWriteGate
 }
 
@@ -103,7 +104,7 @@ type targetFollowUp struct {
 }
 
 func NewManager(logger *log.Logger) *Manager {
-	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), gate: routeros.NewDeviceWriteGate()}
+	return &Manager{logger: logger, appliers: make(map[string]*Applier), plans: make(map[string]cachedPlan), followUpTargets: make(map[string]targetFollowUp), autoRetryAt: make(map[string]time.Time), drift: make(map[string]Drift), gate: routeros.NewDeviceWriteGate()}
 }
 
 func (m *Manager) Enabled() bool { return m != nil }
@@ -132,7 +133,8 @@ func (m *Manager) RegisterApplier(deviceID string, applier *Applier) error {
 	_, existed := m.appliers[deviceID]
 	m.appliers[deviceID] = applier
 	m.deleteDevicePlansLocked(deviceID)
-	delete(m.followUpTargets, deviceID)
+	delete(m.autoRetryAt, deviceID)
+	delete(m.drift, deviceID)
 	m.mu.Unlock()
 	// Only recover interrupted jobs from a prior process crash on initial
 	// registration and when no in-process apply currently holds the write gate.
@@ -162,7 +164,8 @@ func (m *Manager) UnregisterApplier(deviceID string) {
 	m.mu.Lock()
 	delete(m.appliers, deviceID)
 	m.deleteDevicePlansLocked(deviceID)
-	delete(m.followUpTargets, deviceID)
+	delete(m.autoRetryAt, deviceID)
+	delete(m.drift, deviceID)
 	m.mu.Unlock()
 }
 
@@ -182,6 +185,7 @@ var (
 	ErrPlanStale               = errors.New("策略计划已变化，请重新生成预览")
 	ErrPlanBlocked             = errors.New("策略计划被阻断")
 	ErrDeviceBusy              = errors.New("该设备有正在执行的策略应用任务，请等待完成")
+	ErrNetworksUnknown         = errors.New("正在读取路由器的本地网段，请几秒后重试")
 	ErrTargetListSplitRequired = errors.New("目标列表同时被策略路由和访问控制使用，需要分别应用")
 )
 
@@ -636,17 +640,25 @@ func appendRoutingValidation(ctx context.Context, reader PolicyReader, repositor
 	return nil
 }
 
-func desiredMatchesPlan(desired DesiredResult, plan Plan, domain PolicyDomain) bool {
+// desiredMatchesPlan compares against the pre-commit revision while the plan
+// still carries a proposal, and against the planned revision afterwards.
+func desiredMatchesPlan(desired DesiredResult, cached cachedPlan) bool {
+	plan := cached.Plan
 	if desired.Hash != plan.DesiredHash {
 		return false
 	}
-	if domain == PolicyDomainAccess {
+	switch {
+	case cached.Proposal != nil:
+		return desired.Revision == cached.BaseDesiredRevision
+	case cached.AccessProposal != nil:
+		return desired.AccessRevision == cached.BaseDesiredRevision
+	case plan.Domain == PolicyDomainAccess:
 		return desired.AccessRevision == plan.AccessRevision && desired.AccessRevision == plan.DesiredRevision
-	}
-	if domain == PolicyDomainCombined {
+	case plan.Domain == PolicyDomainCombined:
 		return desired.Revision == plan.DesiredRevision && desired.AccessRevision == plan.AccessRevision
+	default:
+		return desired.Revision == plan.DesiredRevision
 	}
-	return desired.Revision == plan.DesiredRevision
 }
 
 func (m *Manager) ApplyPlan(ctx context.Context, deviceID, planID string) (ApplyJob, error) {
@@ -689,437 +701,167 @@ func (m *Manager) applyPlanWithHash(ctx context.Context, deviceID, planID, planH
 	if err := validatePlanAcknowledgements(cached.Plan, planHash, acknowledgements); err != nil {
 		return ApplyJob{}, err
 	}
-	if cached.Proposal != nil {
-		return m.applyProposedPlan(ctx, deviceID, planID, applier, cached)
-	}
-	if cached.AccessProposal != nil {
-		return m.applyAccessProposedPlan(ctx, deviceID, planID, applier, cached)
-	}
-	domain := cached.Plan.Domain
-	if domain == "" {
-		domain = policyDomainForPlanKind(cached.Plan.Kind)
-	}
-	desired, err := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, domain, cached.InternetEgresses, cached.TargetScope)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if !desiredMatchesPlan(desired, cached.Plan, domain) {
-		return ApplyJob{}, ErrPlanStale
-	}
-	if len(desired.Blockers) > 0 {
-		return ApplyJob{}, ErrPlanStale
-	}
-	if domain == PolicyDomainRouting || domain == PolicyDomainCombined {
-		validation := DesiredResult{}
-		if err := appendRoutingValidation(ctx, applier.Reader, applier.Repo, &validation); err != nil {
-			return ApplyJob{}, err
-		}
-		if len(validation.Blockers) > 0 {
-			return ApplyJob{}, ErrPlanStale
-		}
+	if cached.Plan.Domain == "" {
+		cached.Plan.Domain = policyDomainForPlanKind(cached.Plan.Kind)
 	}
 	release, acquired := m.gate.TryAcquire(deviceID)
 	if !acquired {
 		return ApplyJob{}, ErrDeviceBusy
 	}
-	// The desired graph was built before acquiring the RouterOS gate. Desired
-	// writes do not use that gate, so take one final snapshot while this apply
-	// owns the device slot; otherwise a save that lands while ApplyPlan waits
-	// could still stage the old graph before CommitApply rejects it.
-	latestDesired, latestErr := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, domain, cached.InternetEgresses, cached.TargetScope)
-	if latestErr != nil {
-		release()
-		return ApplyJob{}, latestErr
-	}
-	if !desiredMatchesPlan(latestDesired, cached.Plan, domain) || len(latestDesired.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	desired = latestDesired
-	if domain == PolicyDomainRouting || domain == PolicyDomainCombined {
-		validation := DesiredResult{}
-		if err := appendRoutingValidation(ctx, applier.Reader, applier.Repo, &validation); err != nil {
+	started := false
+	defer func() {
+		if !started {
 			release()
-			return ApplyJob{}, err
 		}
-		if len(validation.Blockers) > 0 {
-			release()
-			return ApplyJob{}, ErrPlanStale
-		}
+	}()
+	// Every check runs while this apply owns the device slot. Desired writes do
+	// not use that gate, so the proposal commit and the job repeat the revision
+	// check in their own transactions.
+	desired, err := verifyPlanIsCurrent(ctx, applier, cached)
+	if err != nil {
+		return ApplyJob{}, err
 	}
 	if len(cached.Plan.Operations) > 0 {
-		if capabilityBlockers, capabilityErr := accessCapabilityBlockers(ctx, applier.Mutation, desired.Objects); capabilityErr != nil {
-			release()
-			return ApplyJob{}, capabilityErr
-		} else if len(capabilityBlockers) > 0 {
-			release()
+		blockers, err := accessCapabilityBlockers(ctx, applier.Mutation, desired.Objects)
+		if err != nil {
+			return ApplyJob{}, err
+		}
+		if len(blockers) > 0 {
 			return ApplyJob{}, ErrPlanStale
 		}
 	}
-	if runtimeBlockers, runtimeErr := scheduledAccessRuntimeBlockers(ctx, applier.Mutation, desired.Objects); runtimeErr != nil {
-		release()
-		return ApplyJob{}, runtimeErr
-	} else if len(runtimeBlockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
+	if cached.Proposal != nil || cached.AccessProposal != nil {
+		if err := commitPlanProposal(ctx, applier, &cached); err != nil {
+			return ApplyJob{}, err
+		}
+	}
+	m.deleteCachedPlans([]string{planID})
+	job := ApplyJob{ID: uuid.NewString(), PlanID: planID, State: "queued", Phase: "queued", CreatedAt: time.Now().UTC()}
+	if err := applier.Repo.SaveApplyJob(ctx, job); err != nil {
+		return ApplyJob{}, err
+	}
+	started = true
+	go m.runApply(deviceID, applier, cached, job, release)
+	return job, nil
+}
+
+// planRepositories returns the repositories a plan was built from: the live
+// ones, or an overlay of its uncommitted proposal after proving that nothing
+// the proposal depends on has changed since the preview.
+func planRepositories(ctx context.Context, applier *Applier, cached cachedPlan) (Repository, accesscontrol.Repository, error) {
+	switch {
+	case cached.Proposal != nil:
+		hash, err := ProposalHash(*cached.Proposal)
+		if err != nil {
+			return nil, nil, err
+		}
+		state, err := applier.Repo.GetDeviceState(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if hash != cached.Plan.ProposalHash || state.DesiredRevision != cached.BaseDesiredRevision || ValidateProposalDependencies(ctx, applier.Repo, *cached.Proposal) != nil {
+			return nil, nil, ErrPlanStale
+		}
+		repository, err := newProposalRepository(ctx, applier.Repo, *cached.Proposal)
+		return repository, applier.Access, err
+	case cached.AccessProposal != nil:
+		if applier.Access == nil {
+			return nil, nil, ErrPlanStale
+		}
+		hash, err := AccessProposalHash(*cached.AccessProposal)
+		if err != nil {
+			return nil, nil, err
+		}
+		state, err := applier.Access.GetState(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if hash != cached.Plan.ProposalHash || state.DesiredRevision != cached.BaseDesiredRevision || ValidateAccessProposalDependencies(ctx, applier.Repo, *cached.AccessProposal) != nil {
+			return nil, nil, ErrPlanStale
+		}
+		repository, err := newProposalRepository(ctx, applier.Repo, PolicyProposal{TargetLists: cached.AccessProposal.TargetLists})
+		if err != nil {
+			return nil, nil, err
+		}
+		access, err := newAccessProposalRepository(ctx, applier.Access, *cached.AccessProposal)
+		return repository, access, err
+	default:
+		return applier.Repo, applier.Access, nil
+	}
+}
+
+// verifyPlanIsCurrent rebuilds the desired state, re-reads the router and
+// proves that both, and every precondition, still match the preview.
+func verifyPlanIsCurrent(ctx context.Context, applier *Applier, cached cachedPlan) (DesiredResult, error) {
+	repository, access, err := planRepositories(ctx, applier, cached)
+	if err != nil {
+		return DesiredResult{}, err
+	}
+	domain := cached.Plan.Domain
+	desired, err := buildPlanDesiredWithAccessRepository(ctx, applier, repository, access, domain, cached.InternetEgresses, cached.TargetScope)
+	if err != nil {
+		return DesiredResult{}, err
+	}
+	if len(desired.Blockers) > 0 || !desiredMatchesPlan(desired, cached) {
+		return DesiredResult{}, ErrPlanStale
+	}
+	found := DesiredResult{}
+	if domain != PolicyDomainAccess {
+		if err := appendRoutingValidation(ctx, applier.Reader, repository, &found); err != nil {
+			return DesiredResult{}, err
+		}
+	}
+	runtimeBlockers, err := scheduledAccessRuntimeBlockers(ctx, applier.Mutation, desired.Objects)
+	if err != nil {
+		return DesiredResult{}, err
 	}
 	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, domain), desired.crossDomainConstraints)
 	if err != nil {
-		release()
-		return ApplyJob{}, err
+		return DesiredResult{}, err
 	}
-	precedence := DesiredResult{}
-	appendCrossDomainPrecedenceBlockers(domain, desired.Objects, desired.crossDomainDesired, desired.crossDomainConstraints, allActual, &precedence)
-	if len(precedence.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
+	appendCrossDomainPrecedenceBlockers(domain, desired.Objects, desired.crossDomainDesired, desired.crossDomainConstraints, allActual, &found)
+	if len(found.Blockers) > 0 || len(runtimeBlockers) > 0 || fingerprint != cached.Plan.ActualFingerprint {
+		return DesiredResult{}, ErrPlanStale
 	}
-	if fingerprint != cached.Plan.ActualFingerprint {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	m.mu.Lock()
-	delete(m.plans, planID)
-	m.mu.Unlock()
-
-	if err := checkFastTrackPlan(ctx, applier, applier.Repo, desired.Objects, cached.Plan); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	now := time.Now().UTC()
-	job := ApplyJob{ID: uuid.NewString(), PlanID: planID, State: "queued", Phase: "queued", CreatedAt: now}
-	if err := applier.Repo.SaveApplyJob(ctx, job); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	go m.runApply(deviceID, applier, cached, job, release)
-	return job, nil
+	return desired, checkFastTrackPlan(ctx, applier, repository, desired.Objects, cached.Plan)
 }
 
-func (m *Manager) applyProposedPlan(ctx context.Context, deviceID, planID string, applier *Applier, cached cachedPlan) (ApplyJob, error) {
-	proposal := cached.Proposal
-	if proposal == nil || cached.BaseDesiredRevision < 0 {
-		return ApplyJob{}, ErrPlanStale
-	}
-	proposalHash, err := ProposalHash(*proposal)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if proposalHash != cached.Plan.ProposalHash {
-		return ApplyJob{}, ErrPlanStale
-	}
-	baseState, err := applier.Repo.GetDeviceState(ctx)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if baseState.DesiredRevision != cached.BaseDesiredRevision {
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := ValidateProposalDependencies(ctx, applier.Repo, *proposal); err != nil {
-		return ApplyJob{}, ErrPlanStale
-	}
-	planningRepository, err := newProposalRepository(ctx, applier.Repo, *proposal)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	desired, err := buildPlanDesiredWithAccessRepository(ctx, applier, planningRepository, applier.Access, PolicyDomainRouting, cached.InternetEgresses, cached.TargetScope)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if desired.Revision != cached.BaseDesiredRevision || desired.Hash != cached.Plan.DesiredHash || len(desired.Blockers) > 0 {
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := validatePlanRepository(ctx, applier, planningRepository, PolicyDomainRouting); err != nil {
-		return ApplyJob{}, err
-	}
-	release, acquired := m.gate.TryAcquire(deviceID)
-	if !acquired {
-		return ApplyJob{}, ErrDeviceBusy
-	}
-	latestState, err := applier.Repo.GetDeviceState(ctx)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if latestState.DesiredRevision != cached.BaseDesiredRevision {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := ValidateProposalDependencies(ctx, applier.Repo, *proposal); err != nil {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	// Rebuild the overlay after acquiring the device slot. The repository
-	// commit below repeats this same base-revision check in its transaction for
-	// writes such as source refreshes that do not use the RouterOS gate.
-	planningRepository, err = newProposalRepository(ctx, applier.Repo, *proposal)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	desired, err = buildPlanDesiredWithAccessRepository(ctx, applier, planningRepository, applier.Access, PolicyDomainRouting, cached.InternetEgresses, cached.TargetScope)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if desired.Revision != cached.BaseDesiredRevision || desired.Hash != cached.Plan.DesiredHash || len(desired.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := validatePlanRepository(ctx, applier, planningRepository, PolicyDomainRouting); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if len(cached.Plan.Operations) > 0 {
-		if capabilityBlockers, capabilityErr := accessCapabilityBlockers(ctx, applier.Mutation, desired.Objects); capabilityErr != nil {
-			release()
-			return ApplyJob{}, capabilityErr
-		} else if len(capabilityBlockers) > 0 {
-			release()
-			return ApplyJob{}, ErrPlanStale
+// commitPlanProposal stores the previewed proposal and rebinds the plan to the
+// committed revision, so the job runs like any other plan.
+func commitPlanProposal(ctx context.Context, applier *Applier, cached *cachedPlan) error {
+	var revision int64
+	var err error
+	if cached.Proposal != nil {
+		committer, ok := applier.Repo.(ProposalCommitter)
+		if !ok {
+			return errors.New("策略存储不支持原子提交提案")
 		}
-	}
-	if runtimeBlockers, runtimeErr := scheduledAccessRuntimeBlockers(ctx, applier.Mutation, desired.Objects); runtimeErr != nil {
-		release()
-		return ApplyJob{}, runtimeErr
-	} else if len(runtimeBlockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, PolicyDomainRouting), desired.crossDomainConstraints)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	precedence := DesiredResult{}
-	appendCrossDomainPrecedenceBlockers(PolicyDomainRouting, desired.Objects, desired.crossDomainDesired, desired.crossDomainConstraints, allActual, &precedence)
-	if len(precedence.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if fingerprint != cached.Plan.ActualFingerprint {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := checkFastTrackPlan(ctx, applier, planningRepository, desired.Objects, cached.Plan); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	committer, ok := applier.Repo.(ProposalCommitter)
-	if !ok {
-		release()
-		return ApplyJob{}, errors.New("策略存储不支持原子提交提案")
-	}
-	committedRevision, err := committer.CommitPolicyProposal(ctx, *proposal, cached.BaseDesiredRevision)
-	if errors.Is(err, ErrRevisionStale) {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if committedRevision != cached.Plan.DesiredRevision {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	committedDesired, err := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, PolicyDomainRouting, cached.InternetEgresses, cached.TargetScope)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if committedDesired.Revision != committedRevision || committedDesired.Hash != cached.Plan.DesiredHash || len(committedDesired.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	cached.Proposal = nil
-	cached.BaseDesiredRevision = committedRevision
-	cached.Desired = committedDesired.Objects
-	cached.AccessResolutions = committedDesired.AccessResolutions
-	m.mu.Lock()
-	delete(m.plans, planID)
-	m.mu.Unlock()
-
-	now := time.Now().UTC()
-	job := ApplyJob{ID: uuid.NewString(), PlanID: planID, State: "queued", Phase: "queued", CreatedAt: now}
-	if err := applier.Repo.SaveApplyJob(ctx, job); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	go m.runApply(deviceID, applier, cached, job, release)
-	return job, nil
-}
-
-func (m *Manager) applyAccessProposedPlan(ctx context.Context, deviceID, planID string, applier *Applier, cached cachedPlan) (ApplyJob, error) {
-	proposal := cached.AccessProposal
-	if proposal == nil || cached.BaseDesiredRevision < 0 || applier.Access == nil {
-		return ApplyJob{}, ErrPlanStale
-	}
-	proposalHash, err := AccessProposalHash(*proposal)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if proposalHash != cached.Plan.ProposalHash {
-		return ApplyJob{}, ErrPlanStale
-	}
-	state, err := applier.Access.GetState(ctx)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if state.DesiredRevision != cached.BaseDesiredRevision {
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := ValidateAccessProposalDependencies(ctx, applier.Repo, *proposal); err != nil {
-		return ApplyJob{}, ErrPlanStale
-	}
-	planningRepository, err := newProposalRepository(ctx, applier.Repo, PolicyProposal{TargetLists: proposal.TargetLists})
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	planningAccessRepository, err := newAccessProposalRepository(ctx, applier.Access, *proposal)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	desired, err := buildPlanDesiredWithAccessRepository(ctx, applier, planningRepository, planningAccessRepository, PolicyDomainAccess, cached.InternetEgresses, nil)
-	if err != nil {
-		return ApplyJob{}, err
-	}
-	if desired.AccessRevision != cached.BaseDesiredRevision || desired.Hash != cached.Plan.DesiredHash || len(desired.Blockers) > 0 {
-		return ApplyJob{}, ErrPlanStale
-	}
-	release, acquired := m.gate.TryAcquire(deviceID)
-	if !acquired {
-		return ApplyJob{}, ErrDeviceBusy
-	}
-	latestState, err := applier.Access.GetState(ctx)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if latestState.DesiredRevision != cached.BaseDesiredRevision {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err := ValidateAccessProposalDependencies(ctx, applier.Repo, *proposal); err != nil {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	planningRepository, err = newProposalRepository(ctx, applier.Repo, PolicyProposal{TargetLists: proposal.TargetLists})
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	planningAccessRepository, err = newAccessProposalRepository(ctx, applier.Access, *proposal)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	desired, err = buildPlanDesiredWithAccessRepository(ctx, applier, planningRepository, planningAccessRepository, PolicyDomainAccess, cached.InternetEgresses, nil)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if desired.AccessRevision != cached.BaseDesiredRevision || desired.Hash != cached.Plan.DesiredHash || len(desired.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if len(cached.Plan.Operations) > 0 {
-		if capabilityBlockers, capabilityErr := accessCapabilityBlockers(ctx, applier.Mutation, desired.Objects); capabilityErr != nil {
-			release()
-			return ApplyJob{}, capabilityErr
-		} else if len(capabilityBlockers) > 0 {
-			release()
-			return ApplyJob{}, ErrPlanStale
+		revision, err = committer.CommitPolicyProposal(ctx, *cached.Proposal, cached.BaseDesiredRevision)
+	} else {
+		committer, ok := applier.Repo.(AccessProposalCommitter)
+		if !ok {
+			return errors.New("策略存储不支持原子提交访问控制提案")
 		}
+		revision, err = committer.CommitAccessProposal(ctx, *cached.AccessProposal, cached.BaseDesiredRevision, "policy-plan")
+		cached.Plan.AccessRevision = revision
 	}
-	if runtimeBlockers, runtimeErr := scheduledAccessRuntimeBlockers(ctx, applier.Mutation, desired.Objects); runtimeErr != nil {
-		release()
-		return ApplyJob{}, runtimeErr
-	} else if len(runtimeBlockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, desired.Objects, desired.crossDomainDesired, PolicyDomainAccess, desired.crossDomainConstraints)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	precedence := DesiredResult{}
-	appendCrossDomainPrecedenceBlockers(PolicyDomainAccess, desired.Objects, desired.crossDomainDesired, desired.crossDomainConstraints, allActual, &precedence)
-	if len(precedence.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if fingerprint != cached.Plan.ActualFingerprint {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	committer, ok := applier.Repo.(AccessProposalCommitter)
-	if !ok {
-		release()
-		return ApplyJob{}, errors.New("策略存储不支持原子提交访问控制提案")
-	}
-	committedRevision, err := committer.CommitAccessProposal(ctx, *proposal, cached.BaseDesiredRevision, "policy-plan")
 	if errors.Is(err, ErrRevisionStale) || errors.Is(err, accesscontrol.ErrRevisionStale) {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	committedDesired, err := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, PolicyDomainAccess, cached.InternetEgresses, cached.TargetScope)
-	if err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	if committedDesired.AccessRevision != committedRevision || committedDesired.Hash != cached.Plan.DesiredHash || len(committedDesired.Blockers) > 0 {
-		release()
-		return ApplyJob{}, ErrPlanStale
-	}
-	cached.AccessProposal = nil
-	cached.BaseDesiredRevision = committedRevision
-	cached.Plan.DesiredRevision = committedRevision
-	cached.Plan.AccessRevision = committedRevision
-	cached.Desired = committedDesired.Objects
-	cached.AccessResolutions = committedDesired.AccessResolutions
-	m.mu.Lock()
-	delete(m.plans, planID)
-	m.mu.Unlock()
-
-	now := time.Now().UTC()
-	job := ApplyJob{ID: uuid.NewString(), PlanID: planID, State: "queued", Phase: "queued", CreatedAt: now}
-	if err := applier.Repo.SaveApplyJob(ctx, job); err != nil {
-		release()
-		return ApplyJob{}, err
-	}
-	go m.runApply(deviceID, applier, cached, job, release)
-	return job, nil
-}
-
-func validatePlanRepository(ctx context.Context, applier *Applier, repository Repository, domain PolicyDomain) error {
-	if domain == PolicyDomainAccess {
-		return nil
-	}
-	aliasBlockers, err := ValidateFakeAliases(ctx, applier.Reader, repository)
-	if err != nil {
-		return err
-	}
-	tableBlockers, _, err := ValidateRouteTables(ctx, applier.Reader, repository)
-	if err != nil {
-		return err
-	}
-	ingressBlockers, err := ValidateTrafficIngress(ctx, applier.Reader, repository)
-	if err != nil {
-		return err
-	}
-	sourceBlockers, _, err := ValidateRoutingSources(ctx, applier.Reader, repository)
-	if err != nil {
-		return err
-	}
-	if len(aliasBlockers) > 0 || len(tableBlockers) > 0 || len(ingressBlockers) > 0 || len(sourceBlockers) > 0 {
 		return ErrPlanStale
 	}
+	if err != nil {
+		return err
+	}
+	cached.Proposal, cached.AccessProposal = nil, nil
+	cached.BaseDesiredRevision = revision
+	committed, err := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, cached.Plan.Domain, cached.InternetEgresses, cached.TargetScope)
+	if err != nil {
+		return err
+	}
+	if revision != cached.Plan.DesiredRevision || len(committed.Blockers) > 0 || !desiredMatchesPlan(committed, *cached) {
+		return ErrPlanStale
+	}
+	cached.Desired = committed.Objects
+	cached.AccessResolutions = committed.AccessResolutions
 	return nil
 }
 
@@ -1318,10 +1060,21 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 			break
 		}
 		applier := m.ApplierFor(deviceID)
-		if applier == nil {
+		if applier == nil || (applier.Scope != nil && applier.Scope().Unknown) {
 			continue
 		}
-		if unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier); unified || hasAuto {
+		unified, hasAuto := applierNeedsUnifiedTerminalReconcile(ctx, applier)
+		// Rules that follow terminals are re-applied below, which also repairs
+		// drift. Everything else is only reported.
+		if !hasAuto && time.Since(m.Drift(deviceID).CheckedAt) >= driftCheckInterval {
+			if err := m.CheckDrift(ctx, deviceID); err != nil {
+				if m.logger != nil {
+					m.logger.Printf("policyv2 drift check device %s failed: %v", deviceID, err)
+				}
+				errs = append(errs, fmt.Errorf("device %s: %w", deviceID, err))
+			}
+		}
+		if unified || hasAuto {
 			if hasAuto {
 				deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
 				if stateErr != nil {
@@ -1395,6 +1148,10 @@ func (m *Manager) ReconcileAccess(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// autoApplyRetryInterval spaces out attempts to apply a refreshed source after
+// the router was unreachable or rejected a write.
+const autoApplyRetryInterval = 5 * time.Minute
+
 func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 	m.mu.RLock()
 	deviceIDs := make([]string, 0, len(m.appliers))
@@ -1413,12 +1170,15 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		if applier == nil || applier.Refresh == nil {
 			continue
 		}
-		skipUnappliedUnifiedRouting := false
-		if isUnifiedTrafficRulesRepo(ctx, applier.Repo) {
-			if deviceState, stateErr := applier.Repo.GetDeviceState(ctx); stateErr != nil || !deviceState.Applied() {
-				skipUnappliedUnifiedRouting = true
-			}
-		}
+		deviceState, stateErr := applier.Repo.GetDeviceState(ctx)
+		skipUnappliedUnifiedRouting := isUnifiedTrafficRulesRepo(ctx, applier.Repo) && (stateErr != nil || !deviceState.AutoApplicable())
+		m.mu.RLock()
+		retryAt := m.autoRetryAt[deviceID]
+		m.mu.RUnlock()
+		// Earlier refreshes that were saved but whose apply failed go along
+		// with the next automatic apply, or are retried on their own.
+		pendingRefreshes := stateErr == nil && !deviceState.Applied() && deviceState.AutoApplicable()
+		var pendingTargetIDs []string
 		sources, err := applier.Repo.ListSources(ctx, "")
 		if err != nil {
 			if m.logger != nil {
@@ -1431,6 +1191,10 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 		needAccessApply := false
 		changedTargetIDs := make([]string, 0)
 		for _, source := range sources {
+			if pendingRefreshes && source.PendingVersionID != "" && !source.PendingDeletion && SourceAutoApplyEligible(ctx, applier.Repo, source) {
+				pendingTargetIDs = append(pendingTargetIDs, source.ID)
+				continue
+			}
 			interval, ok := sourceScheduleInterval(source.Schedule)
 			if !ok || (source.Type != TargetSourceTypeURL && source.Type != TargetSourceTypePreset) || source.PendingDeletion || source.PendingVersionID != "" {
 				continue
@@ -1470,10 +1234,17 @@ func (m *Manager) RefreshDue(ctx context.Context, now time.Time) error {
 				}
 			}
 		}
+		if len(pendingTargetIDs) > 0 && (len(changedTargetIDs) > 0 || !now.Before(retryAt)) {
+			changedTargetIDs = append(changedTargetIDs, pendingTargetIDs...)
+			needRoutingApply = true
+		}
 		if skipUnappliedUnifiedRouting {
 			needRoutingApply = false
 		}
 		if len(changedTargetIDs) > 0 && (needRoutingApply || needAccessApply) {
+			m.mu.Lock()
+			m.autoRetryAt[deviceID] = now.Add(autoApplyRetryInterval)
+			m.mu.Unlock()
 			if _, err := m.GenerateAndApplyTargetDomains(ctx, applier.Repo.DeviceID(), "source-refresh", changedTargetIDs, TargetConsumerDomains{Routing: needRoutingApply, Access: needAccessApply}); err != nil {
 				if m.logger != nil {
 					m.logger.Printf("policyv2 refresh due device %s apply failed: %v", deviceID, err)
@@ -1670,6 +1441,9 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 	if domain == "" {
 		domain = policyDomainForPlanKind(cached.Plan.Kind)
 	}
+	m.mu.Lock()
+	delete(m.drift, deviceID)
+	m.mu.Unlock()
 	job.State = "staging"
 	job.Phase = "staging"
 	job.StartedAt = time.Now().UTC()
@@ -1677,47 +1451,10 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 		m.failJob(ctx, applier.Repo, &job, "save-start", err)
 		return job, false
 	}
-	planned, err := buildPlanDesiredWithAccessRepository(ctx, applier, applier.Repo, applier.Access, domain, cached.InternetEgresses, cached.TargetScope)
+	planned, err := verifyPlanIsCurrent(ctx, applier, cached)
 	if err != nil {
-		m.failJob(ctx, applier.Repo, &job, "desired-state-check", err)
+		m.failJob(ctx, applier.Repo, &job, "preflight", err)
 		return job, false
-	}
-	if !desiredMatchesPlan(planned, cached.Plan, domain) || len(planned.Blockers) > 0 {
-		m.failJob(ctx, applier.Repo, &job, "desired-state-changed", ErrPlanStale)
-		return job, false
-	}
-	if runtimeBlockers, runtimeErr := scheduledAccessRuntimeBlockers(ctx, applier.Mutation, planned.Objects); runtimeErr != nil {
-		m.failJob(ctx, applier.Repo, &job, "access-runtime-safety", runtimeErr)
-		return job, false
-	} else if len(runtimeBlockers) > 0 {
-		m.failJob(ctx, applier.Repo, &job, "access-runtime-safety", ErrPlanStale)
-		return job, false
-	}
-	_, allActual, fingerprint, err := scanManagedForPlan(ctx, applier.Mutation, applier.Repo, planned.Objects, planned.crossDomainDesired, effectiveScanDomain(ctx, applier.Repo, domain), planned.crossDomainConstraints)
-	if err != nil {
-		m.failJob(ctx, applier.Repo, &job, "actual-state-check", err)
-		return job, false
-	}
-	precedence := DesiredResult{}
-	appendCrossDomainPrecedenceBlockers(domain, planned.Objects, planned.crossDomainDesired, planned.crossDomainConstraints, allActual, &precedence)
-	if len(precedence.Blockers) > 0 {
-		m.failJob(ctx, applier.Repo, &job, "cross-domain-dns-order", ErrPlanStale)
-		return job, false
-	}
-	if fingerprint != cached.Plan.ActualFingerprint {
-		m.failJob(ctx, applier.Repo, &job, "actual-state-changed", ErrPlanStale)
-		return job, false
-	}
-	if domain == PolicyDomainRouting || domain == PolicyDomainCombined {
-		validation := DesiredResult{}
-		if err := appendRoutingValidation(ctx, applier.Reader, applier.Repo, &validation); err != nil {
-			m.failJob(ctx, applier.Repo, &job, "desired-state-validation", err)
-			return job, false
-		}
-		if len(validation.Blockers) > 0 {
-			m.failJob(ctx, applier.Repo, &job, "desired-state-validation", ErrPlanStale)
-			return job, false
-		}
 	}
 	if domain == PolicyDomainRouting || domain == PolicyDomainCombined {
 		issues, issueErr := routingBlockTrackingIssues(ctx, applier.Reader, planned.Objects)
@@ -1729,10 +1466,6 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 			m.failJob(ctx, applier.Repo, &job, "routing-block-tracking", ErrPlanStale)
 			return job, false
 		}
-	}
-	if err := checkFastTrackPlan(ctx, applier, applier.Repo, planned.Objects, cached.Plan); err != nil {
-		m.failJob(ctx, applier.Repo, &job, "fasttrack-state-check", err)
-		return job, false
 	}
 	if err := ensureFastTrack(ctx, applier, cached.Plan.FastTrack); err != nil {
 		m.failJob(ctx, applier.Repo, &job, "fasttrack-compatibility", err)
@@ -1869,7 +1602,7 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 		return job, false
 	}
 	if len(remaining) > 0 || len(blockers) > 0 {
-		m.failJob(ctx, applier.Repo, &job, "verify-diff", fmt.Errorf("RouterOS still differs after apply: operations=%d blockers=%d", len(remaining), len(blockers)))
+		m.failJob(ctx, applier.Repo, &job, "verify-diff", fmt.Errorf("已写入 RouterOS，但核对时仍有 %d 处不一致、%d 处冲突，请重新审查并应用", len(remaining), len(blockers)))
 		return job, false
 	}
 	if err := verifyCrossDomainDNSOrder(ctx, applier.Mutation, applier.Repo, planned, domain, domain == PolicyDomainRouting || domain == PolicyDomainCombined); err != nil {
@@ -1885,7 +1618,7 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 		m.failJob(ctx, applier.Repo, &job, "desired-state-check", err)
 		return job, false
 	}
-	if !desiredMatchesPlan(latest, cached.Plan, domain) {
+	if !desiredMatchesPlan(latest, cached) {
 		m.failJob(ctx, applier.Repo, &job, "desired-state-changed", ErrPlanStale)
 		return job, false
 	}
@@ -1949,31 +1682,6 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 	return job, true
 }
 
-func verifyDesiredWithRetry(ctx context.Context, mutation PolicyMutation, repository Repository, desired []DesiredObject) ([]PlanOperation, []PlanIssue, error) {
-	const maxAttempts = 5
-	var remaining []PlanOperation
-	var blockers []PlanIssue
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		actual, _, err := ScanManaged(ctx, mutation, repository, desired)
-		if err != nil {
-			return nil, nil, err
-		}
-		remaining, blockers = DiffDesired(desired, actual)
-		if len(remaining) == 0 || len(blockers) > 0 || attempt == maxAttempts-1 {
-			return remaining, blockers, nil
-		}
-		delay := time.Duration(attempt+1) * time.Second
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return remaining, blockers, nil
-}
-
 func verifyDesiredWithRetryForDomain(ctx context.Context, mutation PolicyMutation, repository Repository, desired []DesiredObject, domain PolicyDomain) ([]PlanOperation, []PlanIssue, error) {
 	const maxAttempts = 5
 	var remaining []PlanOperation
@@ -1997,10 +1705,6 @@ func verifyDesiredWithRetryForDomain(ctx context.Context, mutation PolicyMutatio
 		}
 	}
 	return remaining, blockers, nil
-}
-
-func activateDesiredObjects(ctx context.Context, applier *Applier, desired []DesiredObject) error {
-	return activateDesiredObjectsForDomain(ctx, applier, desired, PolicyDomainCombined)
 }
 
 func activateDesiredObjectsForDomain(ctx context.Context, applier *Applier, desired []DesiredObject, domain PolicyDomain) error {
@@ -2304,7 +2008,10 @@ func applyOperationWithFields(ctx context.Context, mutation PolicyMutation, oper
 func (m *Manager) failJob(_ context.Context, repository Repository, job *ApplyJob, target string, cause error) {
 	job.State = "failed"
 	job.Phase = "failed"
-	job.Error = target + ": " + cause.Error()
+	job.Error = cause.Error()
+	if target != "preflight" && target != "verify-diff" {
+		job.Error = target + ": " + job.Error
+	}
 	job.FinishedAt = time.Now().UTC()
 	saveContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -2338,53 +2045,6 @@ func cloneInternetEgresses(values map[string][]string) map[string][]string {
 func hasDesiredMenu(desired []DesiredObject, menu routeros.MutationMenu) bool {
 	for _, object := range desired {
 		if object.Menu == string(menu) {
-			return true
-		}
-	}
-	return false
-}
-
-func isAccessPlanOperation(operation PlanOperation, accessTargetIDs []string) bool {
-	logicalID := operation.LogicalID
-	if isStaleApplicationOperation(operation) ||
-		logicalID == "access-forwarder" ||
-		strings.HasPrefix(logicalID, "access:") ||
-		strings.HasPrefix(logicalID, "access-member:") ||
-		strings.HasPrefix(logicalID, "access-target:") ||
-		strings.HasPrefix(logicalID, "access-target-dns:") ||
-		strings.HasPrefix(logicalID, "access-internet-egress:") ||
-		strings.HasPrefix(logicalID, "access-local:") ||
-		strings.HasPrefix(logicalID, "dns:access:") ||
-		strings.HasPrefix(logicalID, "dns:application:") {
-		return true
-	}
-	if !strings.HasPrefix(logicalID, "source-addr:") {
-		return false
-	}
-	parts := strings.SplitN(logicalID, ":", 3)
-	if len(parts) != 3 {
-		return false
-	}
-	for _, targetID := range accessTargetIDs {
-		if targetID == parts[1] {
-			return true
-		}
-	}
-	return false
-}
-
-func isStaleApplicationOperation(operation PlanOperation) bool {
-	if operation.Action != "delete" || operation.Ownership != "owned" || !strings.HasPrefix(operation.LogicalID, "stale:") {
-		return false
-	}
-	switch operation.Menu {
-	case string(routeros.MenuIPDNSStatic), string(routeros.MenuIPFirewallFilter), string(routeros.MenuIPv6FirewallFilter):
-	default:
-		return false
-	}
-	for _, field := range []string{"address-list", "src-address-list", "dst-address-list"} {
-		value := strings.TrimSpace(operation.Before[field])
-		if strings.HasPrefix(value, applicationListPrefix) || strings.HasPrefix(value, "rb_ac_") || ownership.IsNamespace(value) {
 			return true
 		}
 	}

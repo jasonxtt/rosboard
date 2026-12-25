@@ -226,7 +226,7 @@ func (s *Server) servePolicyOverview(writer http.ResponseWriter, request *http.R
 			"applied":         state.Applied(),
 		},
 		"health":   policyV2Health(state.Job),
-		"drift":    map[string]any{"state": "", "items": []any{}},
+		"drift":    s.policyDrift(device.device.ID, state),
 		"applied":  state.Applied(),
 		"boundary": unifiedTrafficRulesBoundary,
 	})
@@ -1494,6 +1494,18 @@ func decodeJSONObject(payload []byte) map[string]any {
 		return result
 	}
 	_ = json.Unmarshal(payload, &result)
+	return result
+}
+
+// policyDrift reports managed RouterOS objects that were changed outside the
+// panel since the policy was applied.
+func (s *Server) policyDrift(deviceID string, state policyv2.DeviceState) map[string]any {
+	result := map[string]any{"state": "", "items": []any{}}
+	if drift := s.policy.Drift(deviceID); drift.Differences > 0 && state.Applied() {
+		result["state"] = "drifted"
+		result["differences"] = drift.Differences
+		result["checkedAt"] = drift.CheckedAt
+	}
 	return result
 }
 

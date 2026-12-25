@@ -502,13 +502,6 @@ export function deleteDevice(deviceId: string, confirmation: string): Promise<Mu
   })
 }
 
-export function archiveDevice(deviceId: string): Promise<MutationResult & { cleanup: RouterOSCleanup | null }> {
-  return apiDelete(`/api/devices/${encodeURIComponent(deviceId)}`, (value: unknown) => {
-    const o = safeObject(value)
-    return { restarting: safeBoolean(o.restarting), cleanup: parseRouterOSCleanup(o.cleanup) }
-  })
-}
-
 export function restoreDevice(deviceId: string): Promise<MutationResult> {
   return apiPost(`/api/devices/${encodeURIComponent(deviceId)}/restore`, undefined, parseMutationResult)
 }

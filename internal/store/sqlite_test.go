@@ -118,7 +118,7 @@ func TestUpdateTerminalMetadataPersistsCustomName(t *testing.T) {
 	t.Cleanup(func() { _ = storage.Close() })
 
 	id := "mac:00:11:22:33:44:55"
-	if err := storage.UpsertTerminal(ctx, id, "00:11:22:33:44:55", "iphone", time.Now().UTC()); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: id, MAC: "00:11:22:33:44:55", DisplayName: "iphone", LastSeen: time.Now().UTC()}}); err != nil {
 		t.Fatalf("upsert terminal: %v", err)
 	}
 	if err := storage.UpdateTerminalMetadata(ctx, id, "iPhone 13 PM"); err != nil {
@@ -148,20 +148,20 @@ func TestMergeTerminalDeduplicatesAddresses(t *testing.T) {
 	toID := "mac:00:11:22:33:44:55"
 	older := time.Unix(100, 0).UTC()
 	newer := time.Unix(200, 0).UTC()
-	if err := storage.UpsertTerminal(ctx, fromID, "", "temporary", newer); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: fromID, MAC: "", DisplayName: "temporary", LastSeen: newer}}); err != nil {
 		t.Fatalf("upsert source terminal: %v", err)
 	}
-	if err := storage.UpsertTerminal(ctx, toID, "00:11:22:33:44:55", "known", older); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: toID, MAC: "00:11:22:33:44:55", DisplayName: "known", LastSeen: older}}); err != nil {
 		t.Fatalf("upsert target terminal: %v", err)
 	}
-	if err := storage.ReplaceTerminalAddresses(ctx, fromID, nil, []string{"fc00::20", "fe80::20"}, newer); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: fromID, IPv6: []string{"fc00::20", "fe80::20"}, SeenAt: newer}}); err != nil {
 		t.Fatalf("save source addresses: %v", err)
 	}
-	if err := storage.ReplaceTerminalAddresses(ctx, toID, nil, []string{"fc00::20"}, older); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: toID, IPv6: []string{"fc00::20"}, SeenAt: older}}); err != nil {
 		t.Fatalf("save target addresses: %v", err)
 	}
 
-	if err := storage.MergeTerminal(ctx, fromID, toID); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, []TerminalMerge{{FromID: fromID, ToID: toID}}, nil); err != nil {
 		t.Fatalf("merge terminal: %v", err)
 	}
 
@@ -212,10 +212,10 @@ func TestDeviceScopesKeepSameMACTerminalsSeparate(t *testing.T) {
 	at := time.Unix(1_700_000_000, 0).UTC()
 	one := storage.ForDevice("one")
 	two := storage.ForDevice("two")
-	if err := one.UpsertTerminal(ctx, "mac:aa", "AA:BB:CC:DD:EE:FF", "One", at); err != nil {
+	if _, err := one.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: "mac:aa", MAC: "AA:BB:CC:DD:EE:FF", DisplayName: "One", LastSeen: at}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := two.UpsertTerminal(ctx, "mac:aa", "AA:BB:CC:DD:EE:FF", "Two", at); err != nil {
+	if _, err := two.ApplyTerminalMetadata(ctx, nil, []TerminalSnapshot{{ID: "mac:aa", MAC: "AA:BB:CC:DD:EE:FF", DisplayName: "Two", LastSeen: at}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := one.UpdateTerminalMetadata(ctx, "mac:aa", "Kitchen"); err != nil {
@@ -370,11 +370,11 @@ func TestTerminalBatchPreservesConnectionDeltaAndHistory(t *testing.T) {
 	if err := device.SaveTerminalHistories(ctx, []TerminalHistorySnapshot{{TerminalID: "mac:edge", At: at, UploadBytes: 0, DownloadBytes: 0}}); err != nil {
 		t.Fatal(err)
 	}
-	history, err := device.TerminalHistories(ctx, []string{"mac:edge"}, 30)
+	history, err := device.TerminalHistory(ctx, "mac:edge", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history["mac:edge"]) != 1 || history["mac:edge"][0].Timestamp.Unix() != at.Unix()-at.Unix()%60 {
+	if len(history) != 1 || history[0].Timestamp.Unix() != at.Unix()-at.Unix()%60 {
 		t.Fatalf("unexpected terminal history: %#v", history)
 	}
 }

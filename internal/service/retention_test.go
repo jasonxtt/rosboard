@@ -50,12 +50,12 @@ func TestRetentionMaintenanceRunsWithoutViewersAndStops(t *testing.T) {
 	expired := now.Add(-36 * 24 * time.Hour)
 	retained := now.Add(-23 * time.Hour)
 	for _, at := range []time.Time{expired, retained} {
-		if err := s.SaveTerminalHistory(context.Background(), "terminal", at, 1, 2, 3); err != nil {
+		if err := s.SaveTerminalHistories(context.Background(), []store.TerminalHistorySnapshot{{TerminalID: "terminal", At: at, OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, at := range []time.Time{now.Add(-49 * time.Hour), now.Add(-47 * time.Hour)} {
-		if err := s.SaveInterfaceSample(context.Background(), at, "ether1", 1, 2); err != nil {
+		if err := s.SaveInterfaceSamples(context.Background(), at, []store.InterfaceSample{{Name: "ether1", DownloadBps: 1, UploadBps: 2}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,7 +67,7 @@ func TestRetentionMaintenanceRunsWithoutViewersAndStops(t *testing.T) {
 	waitRetentionHistoryCount(t, s, 1)
 	// A new pass uses the independent maintenance trigger, with no RouterOS
 	// client or viewer and no successful collection anywhere in this test.
-	if err := s.SaveTerminalHistory(context.Background(), "terminal", expired, 1, 2, 3); err != nil {
+	if err := s.SaveTerminalHistories(context.Background(), []store.TerminalHistorySnapshot{{TerminalID: "terminal", At: expired, OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	ticks <- now
@@ -85,7 +85,7 @@ func TestRetentionMaintenanceRunsWithoutViewersAndStops(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("maintenance did not stop")
 	}
-	if err := s.SaveTerminalHistory(context.Background(), "terminal", expired, 1, 2, 3); err != nil {
+	if err := s.SaveTerminalHistories(context.Background(), []store.TerminalHistorySnapshot{{TerminalID: "terminal", At: expired, OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	ticks <- now
@@ -100,7 +100,7 @@ func TestRetentionStartsOnceDespiteInitialCollectionFailure(t *testing.T) {
 	defer server.Close()
 	m := NewMonitor(config.Config{SampleRetentionHours: 48}, routeros.NewClient(server.URL, "synthetic", "synthetic"), s, log.New(io.Discard, "", 0))
 	expired := time.Now().Add(-36 * 24 * time.Hour)
-	if err := s.SaveTerminalHistory(context.Background(), "terminal", expired, 1, 2, 3); err != nil {
+	if err := s.SaveTerminalHistories(context.Background(), []store.TerminalHistorySnapshot{{TerminalID: "terminal", At: expired, OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -111,7 +111,7 @@ func TestRetentionStartsOnceDespiteInitialCollectionFailure(t *testing.T) {
 	waitRetentionHistoryCount(t, s, 0)
 	// After the initial deletion, reinserting an expired row must not trigger
 	// another immediate pass when collection startup is retried.
-	if err := s.SaveTerminalHistory(context.Background(), "terminal", expired, 1, 2, 3); err != nil {
+	if err := s.SaveTerminalHistories(context.Background(), []store.TerminalHistorySnapshot{{TerminalID: "terminal", At: expired, OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Start(ctx); err == nil {

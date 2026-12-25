@@ -41,8 +41,6 @@ type DeviceStatus struct {
 // snapshot is considered offline by the fleet view and diagnostics.
 const SnapshotStaleAfter = 90 * time.Second
 
-const fleetSnapshotStaleAfter = SnapshotStaleAfter
-
 const (
 	initialMonitorRetryDelay = 30 * time.Second
 	maxMonitorRetryDelay     = 5 * time.Minute
@@ -541,9 +539,13 @@ func (m *MonitorManager) Statuses(includeArchived bool, configured []config.Devi
 			SortOrder:         device.SortOrder,
 		}
 		if item := m.items[device.ID]; item != nil {
-			status.Healthy = item.monitor != nil && item.started
 			status.Error = item.err
 			if item.monitor != nil {
+				reachable, reason := item.monitor.Reachable(time.Now())
+				status.Healthy = item.started && reachable
+				if status.Error == "" {
+					status.Error = reason
+				}
 				overview := item.monitor.Snapshot().Overview
 				status.RouterName = overview.RouterName
 				status.Version = overview.Version
@@ -616,11 +618,11 @@ func (m *MonitorManager) FleetOverview(now time.Time, configured []config.Device
 			device.ConnectionOther = overview.ConnectionProtocolCounts.Other
 			device.Uptime = overview.Uptime
 			device.UpdatedAt = overview.UpdatedAt
-			fresh := !overview.UpdatedAt.IsZero() && now.Sub(overview.UpdatedAt) <= fleetSnapshotStaleAfter
-			if item.started && fresh {
+			reachable, reason := item.monitor.Reachable(now)
+			if item.started && reachable {
 				device.State = "online"
 			} else if device.Error == "" {
-				device.Error = "采集数据未更新"
+				device.Error = reason
 			}
 			device.Alerting = len(snapshot.Alerts) > 0 || len(snapshot.Warnings) > 0
 		}
@@ -709,7 +711,10 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 	mon := item.monitor
 	m.mu.RUnlock()
 	if device.Enabled && mon != nil {
-		return ScopeFromTerminalScope(mon.Snapshot().TerminalScope)
+		projected := mon.Snapshot().TerminalScope
+		scope := ScopeFromTerminalScope(projected)
+		scope.Unknown = projected.Mode == ""
+		return scope
 	}
 	if !device.ManagedEnabled() {
 		return accesscontrol.Scope{}
@@ -718,6 +723,7 @@ func (m *MonitorManager) AccessScope(deviceID string) accesscontrol.Scope {
 	return accesscontrol.Scope{
 		Prefixes:        append([]accesscontrol.ScopePrefix(nil), entry.scope.Prefixes...),
 		LocalInterfaces: append([]string(nil), entry.scope.LocalInterfaces...),
+		Unknown:         entry.fetchedAt.IsZero(),
 	}
 }
 

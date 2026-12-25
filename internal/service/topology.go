@@ -47,37 +47,8 @@ type terminalScope struct {
 	OverridesApplied bool
 }
 
-func (scope terminalScope) addressInScope(address string) bool {
-	addr, err := netip.ParseAddr(strings.TrimSpace(address))
-	if err != nil {
-		return false
-	}
-	for _, prefix := range scope.Prefixes {
-		if prefix.Prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
 func (scope terminalScope) interfaceIsLAN(name string) bool {
 	return scope.Interfaces[name].Role == InterfaceRoleLAN
-}
-
-func (scope terminalScope) interfaceAddressInScope(name, address string) bool {
-	if !scope.interfaceIsLAN(name) {
-		return false
-	}
-	addr, err := netip.ParseAddr(strings.TrimSpace(address))
-	if err != nil {
-		return false
-	}
-	for _, prefix := range scope.Prefixes {
-		if prefix.Interface == name && prefix.Prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
 }
 
 func (scope terminalScope) projection() model.TerminalScope {

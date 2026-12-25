@@ -1,7 +1,7 @@
 import { ImageTransferPanel } from './ImageTransferPanel'
 import { AccountTransferPanel, transferPermissionHelp } from './AccountTransferPanel'
 import { useCallback, useEffect, useState } from 'react'
-import { Badge, Button, CopyButton, Field, Input, Modal, Skeleton } from '../../ui'
+import { Badge, Button, CopyButton, Field, Icon, Input, Modal, Skeleton } from '../../ui'
 import { errorMessage } from '../../lib/api'
 import {
   completeOnboardingSession,
@@ -243,7 +243,7 @@ export function AccountCard({ device, onRestarting, disabled = false }: AccountC
                 title={manualVisible ? '隐藏密码' : '显示密码'}
                 onClick={() => setManualVisible((visible) => !visible)}
               >
-                {manualVisible ? '🙈' : '👁'}
+                <Icon name={manualVisible ? 'eyeOff' : 'eye'} />
               </button>
             </span>
           </Field>

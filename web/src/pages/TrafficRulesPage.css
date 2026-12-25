@@ -472,7 +472,7 @@
 }
 
 .tr-table th.tr-col-ops {
-  background: var(--glass-float);
+  background: linear-gradient(var(--glass-2), var(--glass-2)), var(--glass-float);
   box-shadow: -1px 0 0 var(--stroke);
 }
 

@@ -1,3 +1,5 @@
+import type { IconName } from '../ui/Icon'
+
 /** Top-level views. State-based switching — no router library. */
 export type View =
   | 'fleet'
@@ -60,17 +62,17 @@ export const NAV_GROUPS: Array<{ key: NavGroup; label: string; items: View[] }> 
 ]
 
 /** Flyout item metadata: icon + one-line description (mega popover / mobile drawer). */
-export const NAV_ITEM_META: Partial<Record<View, { icon: string; desc: string }>> = {
-  interfaces: { icon: '⇄', desc: '链路状态、实时速率与趋势' },
-  terminals: { icon: '⛁', desc: '在线终端、连接与流量明细' },
-  policies: { icon: '▤', desc: 'RouterOS 队列与标记计数' },
-  dhcp: { icon: '⌗', desc: '地址池用量与租约' },
-  routes: { icon: '⤢', desc: '路由表与分流命中情况' },
-  resource: { icon: '✚', desc: 'CPU、内存、硬件与 IRQ' },
-  load: { icon: '⧗', desc: '多时间窗的系统负载曲线' },
-  'target-library': { icon: '◎', desc: '域名 / IP 列表，供规则引用' },
-  'traffic-rules': { icon: '⑂', desc: '分流出口、直连放行与访问阻断' },
-  containers: { icon: '▣', desc: '容器状态、镜像与单页配置' },
+export const NAV_ITEM_META: Partial<Record<View, { icon: IconName; desc: string }>> = {
+  interfaces: { icon: 'arrows', desc: '链路状态、实时速率与趋势' },
+  terminals: { icon: 'laptop', desc: '在线终端、连接与流量明细' },
+  policies: { icon: 'list', desc: 'RouterOS 队列与标记计数' },
+  dhcp: { icon: 'server', desc: '地址池用量与租约' },
+  routes: { icon: 'split', desc: '路由表与分流命中情况' },
+  resource: { icon: 'cpu', desc: 'CPU、内存、硬件与 IRQ' },
+  load: { icon: 'chart', desc: '多时间窗的系统负载曲线' },
+  'target-library': { icon: 'target', desc: '域名 / IP 列表，供规则引用' },
+  'traffic-rules': { icon: 'shield', desc: '分流出口、直连放行与访问阻断' },
+  containers: { icon: 'box', desc: '容器状态、镜像与单页配置' },
 }
 
 /** Group that contains a view, if any (drives parent-pill active state). */

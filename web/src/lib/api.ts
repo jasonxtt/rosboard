@@ -127,16 +127,6 @@ export function safeString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-export function safeStringOr(value: unknown, fallback: string): string {
-  const text = safeString(value)
-  return text || fallback
-}
-
-export function optionalString(value: unknown): string | undefined {
-  const text = safeString(value)
-  return text || undefined
-}
-
 export function safeNumber(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   const parsed = Number(value)
@@ -151,6 +141,3 @@ export function safeStringArray(value: unknown): string[] {
   return safeArray<unknown>(value).filter((item): item is string => typeof item === 'string')
 }
 
-export function safeNumberArray(value: unknown): number[] {
-  return safeArray<unknown>(value).map(safeNumber)
-}

@@ -27,7 +27,7 @@
   position: relative;
   height: 6px;
   border-radius: var(--r-pill);
-  background: var(--glass-2);
+  background: var(--stroke);
   overflow: hidden;
 }
 
@@ -47,42 +47,6 @@
   background: var(--err);
 }
 
-/* summary metric cards (§7 指标卡) */
-.mon-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-4);
-}
-
-.mon-summary-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mon-summary-label {
-  font-size: var(--text-sm);
-  color: var(--ink-2);
-}
-
-.mon-summary-value {
-  font-size: var(--text-metric);
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-}
-
-.mon-summary-value-text {
-  font-size: var(--text-page-title);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mon-summary-sub {
-  font-size: var(--text-xs);
-}
-
 /* stacked key/value rows (detail cards) */
 .mon-kv-stack {
   display: flex;
@@ -91,8 +55,14 @@
 }
 
 @media (max-width: 767px) {
-  .mon-summary-grid {
-    grid-template-columns: 1fr;
+  /* secondary table columns: a phone row keeps identity, state and live values */
+  .table .mon-col-wide {
+    display: none;
+  }
+
+  .table th,
+  .table td {
+    padding-inline: var(--space-2);
   }
 
   .mon-toolbar {

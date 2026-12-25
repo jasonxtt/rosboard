@@ -310,7 +310,6 @@ func (s *Service) Submit(ctx context.Context, d config.DeviceConfig, gate *route
 		n.mu.Unlock()
 		return Job{}, operationError(409, "device_busy", "设备正在写入，请稍后重试")
 	}
-	n.release = release
 	n.mu.Unlock()
 	// Validate a fresh snapshot while holding the same gate as policy/directory writes.
 	snap, err := s.fresh(ctx, d)
@@ -339,6 +338,7 @@ func (s *Service) Submit(ctx context.Context, d config.DeviceConfig, gate *route
 		release()
 		return Job{}, err
 	}
+	n.release = release
 	n.running = true
 	j := recordJob(r)
 	n.mu.Unlock()

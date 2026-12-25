@@ -80,115 +80,8 @@
 }
 
 /* ---------- rule tables (§9.2) ---------- */
-/* 名称列：主文案 + 次级 muted 行（修订/创建时间） */
-.pol-cell-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.pol-rule-name { font-weight: 600; }
-
-.pol-rule-sub {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 状态列：徽章 + 待应用时的「审查并应用 →」/ 问题标记 */
-.pol-status-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.pol-row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  white-space: nowrap;
-}
-
-.pol-rule-egress { font-variant-numeric: tabular-nums; }
-.pol-cell-err { color: var(--err); }
-.pol-schedule { font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-/* 单元格内 pills 更紧凑地换行 */
-.pol-rule-table .flow-nodes { gap: var(--space-1); }
-.pol-rule-table .flow-node { padding: 3px 9px; }
-
-/* 待应用行：琥珀左侧描边 + 轻 tint；停用行整体降透明（§9.2） */
-.pol-row-pending td { background: var(--warn-soft); }
-
-.pol-row-pending td:first-child {
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warn) 55%, transparent);
-}
-
-.table tbody tr.pol-row-pending:hover td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
-
-.pol-row-disabled { opacity: 0.62; }
-
-.pol-review-link {
-  appearance: none;
-  background: none;
-  border: 0;
-  padding: 0;
-  color: var(--warn);
-  font-size: var(--text-md);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.pol-review-link:hover { text-decoration: underline; }
-.pol-review-link:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
-
-.flow-node-tag {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 7px;
-  border-radius: var(--r-pill);
-  font-size: var(--text-xs);
-  background: var(--glass);
-  border: 1px solid var(--stroke);
-  color: var(--ink-2);
-}
-
-.flow-node-tag-warn {
-  background: var(--warn-soft);
-  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
-  color: var(--warn);
-}
 
 /* ---------- egress cards ---------- */
-.pol-egr-card {
-  padding: var(--space-4) var(--space-5);
-  border-radius: var(--r-lg);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.pol-egr-disabled { opacity: 0.62; }
-
-.pol-egr-head { display: flex; align-items: center; gap: var(--space-3); }
-
-.pol-egr-wan {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--r-md);
-  display: grid;
-  place-items: center;
-  font-size: 17px;
-  background: var(--accent-soft);
-  flex: none;
-}
-
-.pol-egr-name { font-size: var(--text-card-title); font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pol-egr-head-right { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); }
-
-.pol-kv-list { display: flex; flex-direction: column; }
 
 .pol-kv {
   display: flex;
@@ -207,10 +100,6 @@
   text-align: right;
   word-break: break-all;
 }
-
-.pol-egr-rate { color: var(--ok); }
-
-.pol-egr-actions { display: flex; gap: var(--space-3); margin-top: auto; justify-content: flex-end; }
 
 .link-danger { color: var(--err); }
 
@@ -234,7 +123,6 @@
 
 .pol-field-error { color: var(--err); font-size: var(--text-xs); display: block; margin-top: var(--space-1); }
 .pol-hint { color: var(--ink-3); font-size: var(--text-sm); line-height: 1.5; }
-.pol-toggle-row { display: flex; align-items: center; gap: var(--space-3); min-height: 36px; }
 
 .pol-check {
   display: flex;
@@ -318,7 +206,7 @@
 }
 
 .pol-choice input { accent-color: var(--accent); width: 16px; height: 16px; margin-top: 2px; flex: none; }
-.pol-choice span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pol-choice > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pol-choice small { color: var(--ink-3); font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; }
 .pol-choice-active { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
 .pol-choice-disabled { opacity: 0.55; cursor: not-allowed; }
@@ -470,41 +358,6 @@
 .pol-preset-preview-line { display: flex; gap: var(--space-2); flex-wrap: wrap; padding: 0 var(--space-1); }
 
 /* ---------- wizard ---------- */
-.pol-wizard-steps { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
-
-.pol-wizard-step {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  border: 1px solid var(--stroke);
-  background: var(--glass);
-  color: var(--ink-2);
-  border-radius: var(--r-pill);
-  padding: 5px 14px 5px 6px;
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.pol-wizard-step:disabled { cursor: default; opacity: 0.6; }
-
-.pol-wizard-step-num {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: var(--text-xs);
-  background: var(--glass-2);
-  border: 1px solid var(--stroke);
-  flex: none;
-}
-
-.pol-wizard-step-current { border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--accent); }
-.pol-wizard-step-current .pol-wizard-step-num { background: var(--grad-brand); color: var(--accent-ink); border-color: transparent; }
-.pol-wizard-step-done .pol-wizard-step-num { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
-
-.pol-wizard-stage { display: flex; flex-direction: column; gap: var(--space-4); }
 
 .pol-section {
   border: 1px solid var(--stroke);
@@ -513,30 +366,10 @@
   padding: var(--space-4);
 }
 
-.pol-section-title { font-size: var(--text-card-title); font-weight: 600; margin-bottom: var(--space-3); }
-.pol-invalid-targets { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-1); }
-.pol-selected-summary { font-size: var(--text-sm); color: var(--ink-2); }
+/* choice cards and the hint or field below them belong together but must not touch */
+.pol-section > * + * { margin-top: var(--space-3); }
 
-.pol-egr-pick-list { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
-
-.pol-egr-pick {
-  appearance: none;
-  border: 1px solid var(--stroke);
-  border-radius: var(--r-md);
-  background: var(--glass);
-  color: inherit;
-  text-align: left;
-  padding: var(--space-3) var(--space-4);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.pol-egr-pick small { color: var(--ink-3); font-size: var(--text-xs); }
-.pol-egr-pick:disabled { opacity: 0.55; cursor: not-allowed; }
-.pol-egr-pick-active { border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-soft); }
-.pol-egr-pick-badges { display: flex; gap: var(--space-2); margin-top: 2px; }
+.pol-section-title { font-size: var(--text-card-title); font-weight: 600; }
 .pol-egr-pick-group { margin-bottom: var(--space-4); }
 
 /* ---------- plan review ---------- */
@@ -675,7 +508,6 @@
   .pol-form-grid { grid-template-columns: 1fr; }
   .pol-meta-grid { grid-template-columns: 1fr 1fr; }
   .pol-op-diff-key { min-width: 80px; }
-  .pol-rule-table .col-hide-sm { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

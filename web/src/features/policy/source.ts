@@ -3,8 +3,6 @@ import type { RoutingSourceKind, Subject, TrafficIngressScope } from './canonica
 /** 指定接口来源的编辑状态：接口与接口列表合并多选，排除地址按行输入。 */
 export type RoutingInterfaceSource = { interfaces: string[]; interfaceLists: string[]; excludePrefixes: string[] }
 
-export const emptyRoutingInterfaceSource: RoutingInterfaceSource = { interfaces: [], interfaceLists: [], excludePrefixes: [] }
-
 // 轻量预检：IPv4/IPv6 字面量加可选 CIDR 前缀长度，或「起始-结束」IP 段；严格校验仍由后端执行。
 const sourcePrefixPattern = /^(?:[0-9a-fA-F:.]+(\/\d{1,3})?|[0-9a-fA-F:.]+\s*-\s*[0-9a-fA-F:.]+)$/
 
@@ -19,10 +17,6 @@ export function parseSourcePrefixLines(text: string): string[] {
 
 export function hasTrafficIngress(scope: TrafficIngressScope): boolean {
   return scope.interfaceLists.length + scope.interfaces.length > 0
-}
-
-export function requiresTrafficIngress(subject: Subject): boolean {
-  return subject.mode === 'all' || subject.mode === 'excluded'
 }
 
 export function sourceIsValid(subject: Subject, ingress: TrafficIngressScope): boolean {
@@ -56,6 +50,3 @@ export function sameTrafficIngress(left: TrafficIngressScope, right: TrafficIngr
     === JSON.stringify({ interfaceLists: normalizedNames(right.interfaceLists), interfaces: normalizedNames(right.interfaces) })
 }
 
-export function shouldIncludeTrafficIngress(subject: Subject, current: TrafficIngressScope, initial: TrafficIngressScope): boolean {
-  return requiresTrafficIngress(subject) || !sameTrafficIngress(current, initial)
-}

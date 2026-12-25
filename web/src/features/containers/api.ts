@@ -197,11 +197,6 @@ const endpoint = (device: string, path = '') =>
   scoped('/api/containers' + path, device)
 export const fetchContainers = (device: string, signal?: AbortSignal) =>
   apiGet(endpoint(device), parseSnapshot, signal)
-export const fetchContainer = (
-  device: string,
-  id: string,
-  signal?: AbortSignal,
-) => apiGet(endpoint(device, '/' + encodeURIComponent(id)), parseItem, signal)
 export const resolveDraft = (
   device: string,
   draft: Draft,

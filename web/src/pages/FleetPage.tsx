@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { formatCount, formatRelativeTime, formatUptime, splitBitRate } from '../lib/format'
-import { Badge, Button, Card, EmptyState, SearchInput, Skeleton, StatusDot } from '../ui'
+import { Badge, Button, Card, EmptyState, Icon, SearchInput, Skeleton, StatusDot, type IconName } from '../ui'
 import { useShell } from '../shell/useShell'
 import { useFleetOverview } from '../features/monitoring/hooks'
 import type { FleetDevice, FleetManagedDevice } from '../features/monitoring/types'
@@ -9,11 +9,11 @@ import './fleet.css'
 
 type StatTone = 'accent' | 'ok' | 'err' | 'warn'
 
-function StatCard({ label, value, sub, tone, icon }: { label: string; value: number | null; sub: string; tone: StatTone; icon: string }) {
+function StatCard({ label, value, sub, tone, icon }: { label: string; value: number | null; sub: string; tone: StatTone; icon: IconName }) {
   return (
     <div className="glass fleet-stat">
       <span className={`fleet-stat-icon fleet-tone-${tone}`} aria-hidden="true">
-        {icon}
+        <Icon name={icon} size={18} />
       </span>
       <span className="fleet-stat-body">
         <small>{label}</small>
@@ -143,7 +143,7 @@ function DeviceRow({ device, onOpen }: { device: FleetDevice; onOpen: (id: strin
           </div>
         )}
         <span className="fleet-chevron" aria-hidden="true">
-          ›
+          <Icon name="chevronRight" />
         </span>
       </div>
     </Card>
@@ -260,7 +260,7 @@ export default function FleetPage() {
       ) : !data ? (
         <Card>
           <EmptyState
-            icon="⚠️"
+            icon="alert"
             title="设备列表读取失败"
             description={error ?? '请检查面板连接后重试'}
             actionLabel="重试"
@@ -270,16 +270,16 @@ export default function FleetPage() {
       ) : (
         <>
           <div className="fleet-stats">
-            <StatCard label="监控设备" value={data.totalDevices} sub={managedTotal > 0 ? `另 ${managedTotal} 台仅管理` : '已开启状态采集'} tone="accent" icon="▦" />
-            <StatCard label="在线" value={data.onlineDevices} sub="采集正常" tone="ok" icon="✓" />
-            <StatCard label="离线" value={data.offlineDevices} sub={data.offlineDevices > 0 ? '需要检查连接' : '无离线设备'} tone="err" icon="⏻" />
-            <StatCard label="告警" value={data.alertDevices} sub={data.alertDevices > 0 ? '存在待关注告警' : '一切正常'} tone="warn" icon="⚠" />
+            <StatCard label="监控设备" value={data.totalDevices} sub={managedTotal > 0 ? `另 ${managedTotal} 台仅管理` : '已开启状态采集'} tone="accent" icon="grid" />
+            <StatCard label="在线" value={data.onlineDevices} sub="采集正常" tone="ok" icon="check" />
+            <StatCard label="离线" value={data.offlineDevices} sub={data.offlineDevices > 0 ? '需要检查连接' : '无离线设备'} tone="err" icon="power" />
+            <StatCard label="告警" value={data.alertDevices} sub={data.alertDevices > 0 ? '存在待关注告警' : '一切正常'} tone="warn" icon="alert" />
           </div>
 
           {!hasAnyDevice ? (
             <Card>
               <EmptyState
-                icon="🌐"
+                icon="router"
                 title="还没有设备"
                 description="添加第一台 RouterOS 设备后，这里会展示它的实时状态。"
                 actionLabel="去添加设备"
@@ -288,7 +288,7 @@ export default function FleetPage() {
             </Card>
           ) : filtered.length === 0 && filteredManaged.length === 0 ? (
             <Card>
-              <EmptyState icon="⌕" title="没有匹配的设备" description={`没有名称或地址包含「${query.trim()}」的设备。`} />
+              <EmptyState icon="search" title="没有匹配的设备" description={`没有名称或地址包含「${query.trim()}」的设备。`} />
             </Card>
           ) : (
             <>

@@ -3,15 +3,18 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"rosboard/internal/config"
@@ -49,12 +52,17 @@ type Monitor struct {
 	resourceDetailAt  int
 	routeMu           sync.RWMutex
 	routeLookup       routeMatcher
+	trafficHistory    trafficHistory
+	failingSince      time.Time
+	failure           string
 }
 
 const (
 	viewerHeartbeatTTL           = 30 * time.Second
 	idlePollInterval             = 60 * time.Second
 	resourceDetailRequestTimeout = 2 * time.Second
+	terminalHistoryEntries       = 30
+	offlineAfterFailing          = 10 * time.Second
 )
 
 func NewMonitor(cfg config.Config, client *routeros.Client, store *store.Store, logger *log.Logger) *Monitor {
@@ -648,7 +656,7 @@ func refreshTerminalRateProjection(details map[string]model.TerminalDetail, loca
 }
 
 func terminalConnectionRow(family string, connection routeros.FirewallConnection, view connectionView, routeLookup routeMatcher, primaryInterface string) model.TerminalConnection {
-	attribution := routeLookup.match(family, view.LocalAddress, remoteAddress(connection, view.LocalAddress), primaryInterface, connection.RoutingMark)
+	attribution := routeLookup.match(view.LocalAddress, remoteAddress(connection, view.LocalAddress), primaryInterface, connection.RoutingMark)
 	return model.TerminalConnection{
 		Key: firewallConnectionKey(family, connection), Family: family,
 		Protocol: strings.ToLower(connection.Protocol), Line: "未知",
@@ -676,7 +684,12 @@ func (m *Monitor) recordRefreshError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	alert := model.AlertEvent{ID: "dashboard-refresh", Level: "error", Source: "核心采集", Message: err.Error(), Timestamp: time.Now().UTC()}
+	now := time.Now().UTC()
+	if m.failingSince.IsZero() || m.snapshot.Overview.UpdatedAt.After(m.failingSince) {
+		m.failingSince = now
+	}
+	m.failure = describeRefreshError(err)
+	alert := model.AlertEvent{ID: "dashboard-refresh", Level: "error", Source: "核心采集", Message: m.failure, Timestamp: now}
 	alerts := make([]model.AlertEvent, 0, len(m.snapshot.Alerts)+1)
 	alerts = append(alerts, alert)
 	for _, existing := range m.snapshot.Alerts {
@@ -685,6 +698,44 @@ func (m *Monitor) recordRefreshError(err error) {
 		}
 	}
 	m.snapshot.Alerts = alerts
+}
+
+// describeRefreshError turns the usual connection failures into a sentence the
+// user can act on; anything else keeps its original text.
+func describeRefreshError(err error) string {
+	var httpErr *routeros.HTTPError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden):
+		return "RouterOS 拒绝了面板账号，请检查用户名、密码与权限。"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "RouterOS 拒绝连接，请确认 www / www-ssl 服务已开启且端口正确。"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "无法到达 RouterOS，请检查网络或设备电源。"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "RouterOS 响应超时。"
+	}
+	return err.Error()
+}
+
+// Reachable reports whether the device answers now. A device counts as offline
+// once polls have failed for offlineAfterFailing without a success in between,
+// or when the last good snapshot is too old; the reason is empty while online.
+func (m *Monitor) Reachable(now time.Time) (bool, string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	updated := m.snapshot.Overview.UpdatedAt
+	failing := !m.failingSince.IsZero() && !updated.After(m.failingSince)
+	if failing && now.Sub(m.failingSince) >= offlineAfterFailing {
+		return false, m.failure
+	}
+	if updated.IsZero() || now.Sub(updated) > SnapshotStaleAfter {
+		if failing {
+			return false, m.failure
+		}
+		return false, "采集数据未更新"
+	}
+	return true, ""
 }
 
 func (m *Monitor) Snapshot() model.DashboardSnapshot {
@@ -760,6 +811,18 @@ func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	return cloneTerminalDetail(detail), true
 }
 
+// WithHistory adds the stored snapshots to a terminal detail. Only the detail
+// page shows them, so the collector does not load them for every terminal.
+func (m *Monitor) WithHistory(ctx context.Context, detail model.TerminalDetail) (model.TerminalDetail, error) {
+	history, err := m.store.TerminalHistory(ctx, detail.Terminal.ID, terminalHistoryEntries)
+	if err != nil {
+		return model.TerminalDetail{}, err
+	}
+	detail.History = history
+	detail.Capabilities = terminalCapabilities(history)
+	return detail, nil
+}
+
 func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName string) (model.TerminalDetail, error) {
 	m.metadataMu.Lock()
 	defer m.metadataMu.Unlock()
@@ -805,11 +868,12 @@ func mergeLatestTerminalMetadata(terminals []model.Terminal, details map[string]
 			detail.FamilySummaries[family] = summary
 		}
 		details[id] = detail
-		for index := range terminals {
-			if terminals[index].ID == id {
-				applyTerminalMetadata(&terminals[index], current.Terminal.CustomName)
-				break
-			}
+	}
+	for index := range terminals {
+		id := terminals[index].ID
+		current, known := currentDetails[id]
+		if _, ok := details[id]; ok && known {
+			applyTerminalMetadata(&terminals[index], current.Terminal.CustomName)
 		}
 	}
 }
@@ -899,54 +963,6 @@ func downsampleLoadSamples(samples []model.LoadSample, bucket time.Duration) []m
 	return result
 }
 
-func (m *Monitor) TrafficHistory(ctx context.Context, since time.Time, bucket time.Duration) ([]model.RateSample, error) {
-	m.mu.RLock()
-	interfaces := m.trafficScope.selectedNames()
-	m.mu.RUnlock()
-	samples, err := m.store.LoadInterfaceSamples(ctx, interfaces, since)
-	if err != nil {
-		return nil, err
-	}
-	return downsampleRateSamples(samples, bucket), nil
-}
-
-func downsampleRateSamples(samples []model.RateSample, bucket time.Duration) []model.RateSample {
-	if len(samples) == 0 || bucket <= time.Second {
-		return latestRateSamples(samples, 360)
-	}
-	type aggregate struct {
-		at       time.Time
-		upload   float64
-		download float64
-		count    int
-	}
-	ordered := make([]aggregate, 0, len(samples))
-	for _, sample := range samples {
-		at := sample.Timestamp.Truncate(bucket)
-		if len(ordered) == 0 || !ordered[len(ordered)-1].at.Equal(at) {
-			ordered = append(ordered, aggregate{at: at})
-		}
-		current := &ordered[len(ordered)-1]
-		current.upload += sample.UploadBps
-		current.download += sample.DownloadBps
-		current.count++
-	}
-	result := make([]model.RateSample, 0, len(ordered))
-	for _, item := range ordered {
-		result = append(result, model.RateSample{
-			Timestamp: item.at, UploadBps: item.upload / float64(item.count), DownloadBps: item.download / float64(item.count),
-		})
-	}
-	return latestRateSamples(result, 360)
-}
-
-func latestRateSamples(samples []model.RateSample, limit int) []model.RateSample {
-	if limit <= 0 || len(samples) <= limit {
-		return samples
-	}
-	return samples[len(samples)-limit:]
-}
-
 func (m *Monitor) InterfaceDetail(ctx context.Context, name string, since time.Time) (model.InterfaceDetail, bool, error) {
 	snapshot := m.Snapshot()
 	for _, item := range snapshot.Interfaces {
@@ -988,6 +1004,11 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		m.logger.Printf("load system health failed: %v", err)
 		addWarning("system-health", "系统健康", "RouterOS 系统健康数据暂时不可用。")
 	}
+	healthSensors := make([]model.HealthSensor, 0, len(health.Sensors))
+	for _, sensor := range health.Sensors {
+		healthSensors = append(healthSensors, model.HealthSensor{Name: sensor.Name, Value: sensor.Value, Unit: sensor.Unit})
+	}
+	healthAvailable := len(healthSensors) > 0 || strings.EqualFold(health.State, "enabled")
 	interfaces, err := m.client.Interfaces(pollCtx)
 	if err != nil {
 		return fmt.Errorf("load interfaces: %w", err)
@@ -1236,7 +1257,8 @@ func (m *Monitor) refresh(ctx context.Context) error {
 			UploadBps:                uploadBps,
 			DownloadBps:              downloadBps,
 			TrafficInterfaces:        trafficInterfaces,
-			HealthEnabled:            strings.EqualFold(health.State, "enabled"),
+			HealthEnabled:            healthAvailable,
+			HealthSensors:            healthSensors,
 			UpdatedAt:                now,
 			ChartSamples:             chartSamples,
 		},
@@ -1245,7 +1267,7 @@ func (m *Monitor) refresh(ctx context.Context) error {
 		TerminalScopeSummaries: terminalScopeSummaries(terminals, terminalScope),
 		TerminalScope:          terminalScope.projection(),
 		TrafficScope:           trafficScope.projection(),
-		Capabilities:           buildCapabilities(strings.EqualFold(health.State, "enabled"), dhcpServerErr == nil && poolErr == nil),
+		Capabilities:           buildCapabilities(healthAvailable, dhcpServerErr == nil && poolErr == nil),
 		Policies:               policies,
 		Routes:                 routes,
 		DHCP:                   dhcp,
@@ -1451,6 +1473,8 @@ func (m *Monitor) currentRouteMatcher() routeMatcher {
 	return m.routeLookup
 }
 
+// fillRateSampleGaps repeats the last rate between polls. A gap longer than the
+// offline limit is an outage and stays empty: no traffic was measured there.
 func fillRateSampleGaps(samples []model.RateSample) []model.RateSample {
 	if len(samples) < 2 {
 		return samples
@@ -1459,6 +1483,10 @@ func fillRateSampleGaps(samples []model.RateSample) []model.RateSample {
 	result = append(result, samples[0])
 	for _, sample := range samples[1:] {
 		previous := result[len(result)-1]
+		if sample.Timestamp.Sub(previous.Timestamp) > SnapshotStaleAfter {
+			result = append(result, sample)
+			continue
+		}
 		for timestamp := previous.Timestamp.Add(time.Second); timestamp.Before(sample.Timestamp); timestamp = timestamp.Add(time.Second) {
 			result = append(result, model.RateSample{
 				Timestamp: timestamp, UploadBps: previous.UploadBps, DownloadBps: previous.DownloadBps,
@@ -1767,13 +1795,11 @@ func (m *Monitor) buildTerminals(
 	}
 
 	metadata := make([]store.TerminalSnapshot, 0, len(builders))
-	builderIDs := make([]string, 0, len(builders))
 	for _, builder := range builders {
 		metadata = append(metadata, store.TerminalSnapshot{
 			ID: builder.ID, MAC: builder.MACAddress, DisplayName: builder.DisplayName,
 			IPv4: mapKeys(builder.IPv4), IPv6: mapKeys(builder.IPv6), LastSeen: builder.LastSeen, SeenAt: now,
 		})
-		builderIDs = append(builderIDs, builder.ID)
 	}
 	previousTotals, err := m.store.ApplyTerminalMetadata(ctx, merges, metadata)
 	if err != nil {
@@ -1810,16 +1836,11 @@ func (m *Monitor) buildTerminals(
 	if err := m.store.SaveTerminalHistories(ctx, historySnapshots); err != nil {
 		return nil, nil, err
 	}
-	historiesByID, err := m.store.TerminalHistories(ctx, builderIDs, 30)
-	if err != nil {
-		return nil, nil, err
-	}
 
 	terminals := make([]model.Terminal, 0, len(builders))
 	details := make(map[string]model.TerminalDetail, len(builders))
 	for _, builder := range builders {
 		total := totalsByID[builder.ID]
-		history := historiesByID[builder.ID]
 
 		terminal := model.Terminal{
 			ID:                 builder.ID,
@@ -1881,10 +1902,8 @@ func (m *Monitor) buildTerminals(
 		})
 
 		details[builder.ID] = model.TerminalDetail{
-			Terminal:     terminal,
-			Connections:  sortConnections(connectionMap[builder.ID]),
-			History:      history,
-			Capabilities: terminalCapabilities(history),
+			Terminal:    terminal,
+			Connections: sortConnections(connectionMap[builder.ID]),
 			FamilySummaries: map[string]model.Terminal{
 				"ipv4": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv4"),
 				"ipv6": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv6"),
@@ -2071,7 +2090,7 @@ func buildCapabilities(healthEnabled bool, dhcpPoolsAvailable bool) []model.Capa
 	healthStatus := "supported_now"
 	healthDetails := "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now."
 	if !healthEnabled {
-		healthDetails = "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now. Hardware health details like temperature are unavailable on this current CHR deployment because `/rest/system/health` is disabled."
+		healthDetails = "CPU, memory, interface status, live rates, unified terminals, and locally persisted terminal totals are available now. Hardware health details like temperature are unavailable because this device reports no sensors in `/rest/system/health`."
 	}
 
 	return []model.CapabilityNote{
@@ -2173,10 +2192,10 @@ func deriveRouterAddresses(addresses []routeros.IPAddress, ipv6Addresses []route
 
 func assignedIP(value string) string {
 	value = strings.TrimSpace(value)
-	if ip, _, err := net.ParseCIDR(value); err == nil {
-		return ip.String()
+	if address, ok := parseAddress(value); ok {
+		return address.String()
 	}
-	if ip := net.ParseIP(value); ip != nil {
+	if ip, _, err := net.ParseCIDR(value); err == nil {
 		return ip.String()
 	}
 	return ""
@@ -2315,10 +2334,11 @@ func parseCIDRs(values []string) []*net.IPNet {
 }
 
 func containsIP(networks []*net.IPNet, address string) bool {
-	ip := net.ParseIP(strings.TrimSpace(address))
-	if ip == nil {
+	parsed, ok := parseAddress(address)
+	if !ok {
 		return false
 	}
+	ip := net.IP(parsed.AsSlice())
 	for _, network := range networks {
 		if network.Contains(ip) {
 			return true
@@ -2452,26 +2472,10 @@ func parseBool(value string) bool {
 	return strings.EqualFold(strings.TrimSpace(value), "true")
 }
 
-func totalRXBps(trafficRates map[string]routeros.MonitorTrafficEntry) float64 {
-	total := 0.0
-	for _, entry := range trafficRates {
-		total += parseFloat(entry.RXBitsPerSecond)
-	}
-	return total
-}
-
 func totalSelectedRXBps(trafficRates map[string]routeros.MonitorTrafficEntry, selected []string) float64 {
 	total := 0.0
 	for _, name := range selected {
 		total += parseFloat(trafficRates[name].RXBitsPerSecond)
-	}
-	return total
-}
-
-func totalTXBps(trafficRates map[string]routeros.MonitorTrafficEntry) float64 {
-	total := 0.0
-	for _, entry := range trafficRates {
-		total += parseFloat(entry.TXBitsPerSecond)
 	}
 	return total
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -461,6 +464,34 @@ func TestRecordRefreshErrorDeduplicatesCurrentAlert(t *testing.T) {
 	}
 }
 
+func TestReachableFollowsFailedPollsAndRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	monitor := &Monitor{snapshot: model.DashboardSnapshot{Overview: model.Overview{UpdatedAt: now.Add(-time.Second)}}}
+	if ok, reason := monitor.Reachable(now); !ok || reason != "" {
+		t.Fatalf("fresh monitor: %v %q", ok, reason)
+	}
+	refused := fmt.Errorf("load system resource: %w", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED})
+	monitor.recordRefreshError(refused)
+	if ok, _ := monitor.Reachable(now.Add(time.Second)); !ok {
+		t.Fatal("one failed poll must not flip the device to offline")
+	}
+	failedAt := monitor.failingSince
+	monitor.recordRefreshError(refused)
+	if !monitor.failingSince.Equal(failedAt) {
+		t.Fatal("a repeated failure restarted the offline clock")
+	}
+	if ok, reason := monitor.Reachable(failedAt.Add(offlineAfterFailing)); ok || !strings.Contains(reason, "拒绝连接") {
+		t.Fatalf("persistent failure: %v %q", ok, reason)
+	}
+	monitor.snapshot.Overview.UpdatedAt = failedAt.Add(offlineAfterFailing)
+	if ok, _ := monitor.Reachable(failedAt.Add(offlineAfterFailing)); !ok {
+		t.Fatal("a successful poll must bring the device back online")
+	}
+	if ok, reason := monitor.Reachable(failedAt.Add(offlineAfterFailing + SnapshotStaleAfter + time.Second)); ok || reason != "采集数据未更新" {
+		t.Fatalf("stale snapshot: %v %q", ok, reason)
+	}
+}
+
 func TestEffectiveTerminalNamePrefersCustomThenAutomaticThenAddress(t *testing.T) {
 	tests := []struct {
 		terminal model.Terminal
@@ -498,7 +529,7 @@ func TestUpdateTerminalMetadataUpdatesSnapshotAndDetailsWithoutRefresh(t *testin
 	t.Cleanup(func() { _ = storage.Close() })
 	ctx := context.Background()
 	id := "mac:00:11:22:33:44:55"
-	if err := storage.UpsertTerminal(ctx, id, "00:11:22:33:44:55", "iphone", time.Now().UTC()); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []store.TerminalSnapshot{{ID: id, MAC: "00:11:22:33:44:55", DisplayName: "iphone", LastSeen: time.Now().UTC()}}); err != nil {
 		t.Fatalf("upsert terminal: %v", err)
 	}
 	terminal := model.Terminal{ID: id, AutoName: "iphone", DisplayName: "iphone", PrimaryIPv4: "10.0.0.8"}
@@ -789,6 +820,17 @@ func TestFillRateSampleGapsCarriesLastMeasuredRate(t *testing.T) {
 	}
 }
 
+func TestFillRateSampleGapsLeavesOutagesEmpty(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	got := fillRateSampleGaps([]model.RateSample{
+		{Timestamp: start, DownloadBps: 20},
+		{Timestamp: start.Add(SnapshotStaleAfter + time.Second), DownloadBps: 50},
+	})
+	if len(got) != 2 {
+		t.Fatalf("an outage was filled with %d invented samples", len(got)-2)
+	}
+}
+
 func TestDownsampleRateSamplesAveragesBuckets(t *testing.T) {
 	start := time.Unix(1_700_000_000, 0).UTC().Truncate(time.Minute)
 	samples := []model.RateSample{
@@ -802,25 +844,6 @@ func TestDownsampleRateSamplesAveragesBuckets(t *testing.T) {
 	}
 	if got[0].UploadBps != 20 || got[0].DownloadBps != 30 || got[1].UploadBps != 50 {
 		t.Fatalf("unexpected bucket averages: %#v", got)
-	}
-}
-
-func TestDownsampleRateSamplesCapsNewestBuckets(t *testing.T) {
-	start := time.Unix(1_700_000_000, 0).UTC().Truncate(time.Minute)
-	samples := make([]model.RateSample, 361)
-	for index := range samples {
-		samples[index] = model.RateSample{
-			Timestamp: start.Add(time.Duration(index) * time.Minute),
-			UploadBps: float64(index),
-		}
-	}
-
-	got := downsampleRateSamples(samples, time.Minute)
-	if len(got) != 360 {
-		t.Fatalf("expected 360 newest buckets, got %d", len(got))
-	}
-	if !got[0].Timestamp.Equal(start.Add(time.Minute)) || got[len(got)-1].UploadBps != 360 {
-		t.Fatalf("unexpected retained bucket range: first=%s last=%#v", got[0].Timestamp, got[len(got)-1])
 	}
 }
 

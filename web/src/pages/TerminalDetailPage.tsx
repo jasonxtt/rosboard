@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { formatBitRate, formatBytes, formatDateTime, formatDuration, formatRelativeTime } from '../lib/format'
 import { useShell } from '../shell/useShell'
-import { Badge, Button, Card, DataTable, EmptyState, SegTabs, Skeleton, Tooltip } from '../ui'
+import { Badge, Button, Card, DataTable, EmptyState, Icon, SegTabs, Skeleton, Tooltip } from '../ui'
 import { ConnectionTable } from '../features/monitor-detail/ConnectionTable'
 import { fetchTerminalDetail, type TerminalDetail } from '../features/monitor-detail/api'
+import { QuickEdit } from '../features/monitor-detail/QuickEdit'
 import { useMonitorResource } from '../features/monitor-detail/hooks'
 import { terminalStateText, terminalStateTone } from '../features/monitor-detail/utils'
 
@@ -33,7 +34,7 @@ function HistoryView({ detail }: { detail: TerminalDetail }) {
   ]
 
   if (history.length === 0) {
-    return <EmptyState icon="🕘" title="暂无历史记录" description="历史记录来自面板本地累计快照，从面板开始运行后持续记录，稍后再来查看。" />
+    return <EmptyState icon="clock" title="暂无历史记录" description="历史记录来自面板本地累计快照，从面板开始运行后持续记录，稍后再来查看。" />
   }
 
   return (
@@ -175,7 +176,7 @@ export default function TerminalDetailPage({ terminalId, onBack }: TerminalDetai
   if (error && !detail) {
     return (
       <div className="page terminal-detail-page">
-        <EmptyState icon="⚠️" title="终端详情读取失败" description={error} actionLabel="重试" onAction={reload} />
+        <EmptyState icon="alert" title="终端详情读取失败" description={error} actionLabel="重试" onAction={reload} />
         <Button variant="ghost" onClick={onBack} className="detail-back-fallback">
           返回终端列表
         </Button>
@@ -192,9 +193,17 @@ export default function TerminalDetailPage({ terminalId, onBack }: TerminalDetai
           ← 返回
         </Button>
         <span className="detail-icon" aria-hidden="true">
-          {isRouterSelf ? '🔀' : '💻'}
+          <Icon name={isRouterSelf ? 'router' : 'laptop'} />
         </span>
         <h1 className="detail-name">{terminal.displayName || terminal.id}</h1>
+        <QuickEdit
+          scopedPath={scopedPath}
+          terminalId={terminal.id}
+          currentCustomName={terminal.customName}
+          placeholder={terminal.autoName || '自定义名称'}
+          hint={terminal.customName ? `自动识别为 ${terminal.autoName || '未知'}` : undefined}
+          onSaved={() => void reload()}
+        />
         <Badge tone={terminalStateTone(terminal.state)} dot>
           {terminalStateText(terminal.state)}
         </Badge>

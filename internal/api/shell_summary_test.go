@@ -155,6 +155,11 @@ func TestServeAppSecurityHeadersAndAssetCaching(t *testing.T) {
 			wantStatus: http.StatusOK,
 			wantCache:  "public, max-age=31536000, immutable",
 		},
+		{
+			name:       "asset of a previous build",
+			path:       "/assets/app-old999.js",
+			wantStatus: http.StatusNotFound,
+		},
 	}
 
 	for _, tc := range cases {

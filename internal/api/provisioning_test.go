@@ -15,7 +15,7 @@ import (
 
 func TestCreateProvisioningSessionDefaults(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := strings.NewReader(`{"name":"test-device","host":"10.0.0.1"}`)
 	request := httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions", body)
@@ -58,7 +58,7 @@ func TestCreateProvisioningSessionDefaults(t *testing.T) {
 
 func TestCreateProvisioningSessionHTTPSDefaults(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := strings.NewReader(`{"name":"test","host":"10.0.0.1","scheme":"https"}`)
 	request := httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions", body)
@@ -83,7 +83,7 @@ func TestCreateProvisioningSessionHTTPSDefaults(t *testing.T) {
 
 func TestCreateProvisioningSessionForExistingDeviceUsesSavedConnection(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{Devices: []config.DeviceConfig{{
+	server := NewServerWithRestart(config.Config{Devices: []config.DeviceConfig{{
 		ID: "edge", Name: "Edge Router", RouterOS: config.RouterOSConfig{BaseURL: "https://10.0.0.6:8443", Username: "readonly"},
 	}}}, monitor, nil, nil)
 
@@ -110,7 +110,7 @@ func TestCreateProvisioningSessionForExistingDeviceUsesSavedConnection(t *testin
 
 func TestCreateProvisioningSessionInputValidation(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	tests := []struct {
 		name string
@@ -140,7 +140,7 @@ func TestCreateProvisioningSessionInputValidation(t *testing.T) {
 
 func TestCreateProvisioningSessionRandomValues(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := func(name, host string) *strings.Reader {
 		return strings.NewReader(`{"name":"` + name + `","host":"` + host + `"}`)
@@ -175,7 +175,7 @@ func TestCreateProvisioningSessionRandomValues(t *testing.T) {
 
 func TestProvisioningSessionUsernameFormat(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := strings.NewReader(`{"name":"test","host":"10.0.0.1"}`)
 	request := httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions", body)
@@ -204,7 +204,7 @@ func TestProvisioningSessionUsernameFormat(t *testing.T) {
 
 func TestProvisioningScriptContent(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := strings.NewReader(`{"name":"test","host":"10.0.0.1"}`)
 	request := httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions", body)
@@ -419,7 +419,7 @@ func TestProvisioningSessionRetryable(t *testing.T) {
 
 func TestCompleteProvisioningWithoutAuth(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	// First create a session
 	body := strings.NewReader(`{"name":"test","host":"10.0.0.1"}`)
@@ -448,7 +448,7 @@ func TestCompleteProvisioningWithoutAuth(t *testing.T) {
 
 func TestCompleteProvisioningInvalidSession(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	body := strings.NewReader(`{"completeOnboarding":false}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/device-onboarding/sessions/invalid-session-id/complete", body)
@@ -575,7 +575,7 @@ func TestProvisioningPreviewFeedsConfirmedSaveWithoutRepeatingVerification(t *te
 
 func TestProvisioningFullResetClearsSessions(t *testing.T) {
 	monitor := service.NewMonitor(config.Config{}, nil, nil, log.Default())
-	server := NewServerWithProvisioning(config.Config{}, monitor, nil, nil)
+	server := NewServerWithRestart(config.Config{}, monitor, nil, nil)
 
 	// Create a session
 	body := strings.NewReader(`{"name":"test","host":"10.0.0.1"}`)

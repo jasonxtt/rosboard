@@ -37,10 +37,8 @@
   white-space: nowrap;
 }
 
-.terminal-custom-flag {
-  margin-left: 6px;
-  color: var(--accent);
-  font-size: var(--text-xs);
+.terminal-inline-address {
+  display: none;
 }
 
 .terminal-address-stack {
@@ -80,16 +78,6 @@
   gap: var(--space-3);
   justify-content: flex-end;
   white-space: nowrap;
-}
-
-/* 备注: capped narrow column — wraps to the next line beyond ~6 chars */
-.terminal-remark {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-  line-height: 1.5;
-  color: var(--ink-2);
 }
 
 .terminal-list-footer {
@@ -160,15 +148,6 @@
 .detail-chip-label {
   font-style: normal;
   color: var(--ink-3);
-}
-
-.detail-remark {
-  flex-basis: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  margin-top: 2px;
 }
 
 .conntrack-note {
@@ -244,17 +223,30 @@
 
 /* ---------- metadata modal ---------- */
 
-.metadata-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.metadata-note {
-  font-size: var(--text-sm);
-}
-
 @media (max-width: 767px) {
+  /* A phone row answers "who is using the bandwidth": name, address, live
+     rate. Everything else is one tap away in the detail page. */
+  .terminals-page .table {
+    min-width: 0;
+  }
+
+  .terminals-page .terminal-mac,
+  .terminals-page .terminal-name-cell .nav-pop {
+    display: none;
+  }
+
+  .terminals-page .terminal-inline-address {
+    display: block;
+  }
+
+  .terminals-page .table th:first-child {
+    width: 60% !important;
+  }
+
+  .terminals-page .table th:not(:first-child) {
+    width: 40% !important;
+  }
+
   .detail-inline-meta {
     flex-basis: 100%;
     order: 1;
@@ -280,6 +272,7 @@
   flex: none;
 }
 
+.detail-header .quick-edit-trigger,
 .table tbody tr:hover .quick-edit-trigger,
 .quick-edit-trigger:focus-visible,
 .quick-edit-trigger[aria-expanded='true'] {
@@ -303,16 +296,4 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
-}
-
-.terminal-remark-cell {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.terminal-remark-cell .terminal-remark {
-  flex: 1;
-  min-width: 0;
 }

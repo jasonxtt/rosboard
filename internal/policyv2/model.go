@@ -103,9 +103,12 @@ type DeviceState struct {
 	TrafficIngress  []byte
 	DesiredRevision int64
 	AppliedRevision int64
-	AppliedHash     string
-	AppliedAt       time.Time
-	Job             ApplyJob
+	// AutoRevision is the last desired revision produced by a source refresh
+	// on top of an applied state. Any user edit moves DesiredRevision past it.
+	AutoRevision int64
+	AppliedHash  string
+	AppliedAt    time.Time
+	Job          ApplyJob
 }
 
 type ApplyJob struct {
@@ -132,6 +135,13 @@ func (j ApplyJob) Terminal() bool {
 
 func (s DeviceState) Applied() bool {
 	return s.DesiredRevision == s.AppliedRevision
+}
+
+// AutoApplicable reports whether the background scheduler may apply the
+// desired state: either it is already applied, or only source refreshes have
+// changed it since. User edits always wait for an explicit apply.
+func (s DeviceState) AutoApplicable() bool {
+	return s.Applied() || s.DesiredRevision == s.AutoRevision
 }
 
 // NormalizeSourceKind maps a requested source content kind to the stored

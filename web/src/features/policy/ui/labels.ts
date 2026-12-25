@@ -39,30 +39,6 @@ export function scheduleLabel(schedule: string): string {
   }
 }
 
-export function failureModeLabel(mode: string): string {
-  switch (mode) {
-    case 'strict':
-      return '断线阻断'
-    case 'fallback':
-      return '回落 main 表'
-    case 'existing':
-      return '沿用现有规则'
-    default:
-      return '断线阻断'
-  }
-}
-
-export function natModeLabel(mode: string): string {
-  switch (mode) {
-    case 'none':
-      return '不建立 NAT'
-    case 'masquerade':
-      return 'masquerade'
-    default:
-      return '沿用现有'
-  }
-}
-
 export function jobPhaseLabel(job: PolicyJob): string {
   const labels: Record<string, string> = {
     queued: '排队中',
@@ -80,7 +56,7 @@ export function jobPhaseLabel(job: PolicyJob): string {
 
 export function planKindLabel(kind: string): string {
   const labels: Record<string, string> = {
-    initial: '初始化配置',
+    initial: '同步到 RouterOS',
     structural: '结构变更',
     'egress-state': '出口状态',
     'egress-delete': '删除出口',
@@ -136,6 +112,8 @@ export function planMenuLabel(menu?: string): string {
     'ipv6/firewall/address-list': 'IPv6 地址列表',
     'ip/firewall/filter': 'IPv4 防火墙过滤',
     'ipv6/firewall/filter': 'IPv6 防火墙过滤',
+    'interface/list': '接口列表',
+    'interface/list/member': '接口列表成员',
     'ip/firewall/nat': 'IPv4 NAT',
     'ipv6/firewall/nat': 'IPv6 NAT',
     'ip/dns': 'DNS',

@@ -18,13 +18,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// UploadContainerArchive pins the configured host key and writes only an
-// exclusive server-generated archive under the dedicated image staging folder.
-// It never overwrites a user path. Cancellation closes the SSH connection.
-func UploadContainerArchive(ctx context.Context, baseURL, user, password, fingerprint, target string, source io.Reader, size int64, digest string) error {
-	return UploadContainerArchivePort(ctx, baseURL, user, password, fingerprint, 22, target, source, size, digest)
-}
-
 func UploadContainerArchivePort(ctx context.Context, baseURL, user, password, fingerprint string, port int, target string, source io.Reader, size int64, digest string) error {
 	p, err := FilePath(target)
 	if err != nil || !strings.Contains(p, "/rosboard/images/") || !strings.HasSuffix(p, ".tar") || size <= 0 || size > 1<<30 || !strings.HasPrefix(fingerprint, "SHA256:") {

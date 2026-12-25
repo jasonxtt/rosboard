@@ -992,21 +992,6 @@ func reorderRoutingRulesTx(ctx context.Context, tx *sql.Tx, ruleIDs []string, no
 	return nil
 }
 
-func (r *PolicyRepository) SaveRoutingRuleMemberResolutions(ctx context.Context, resolutions []accesscontrol.MemberResolution) error {
-	if len(resolutions) == 0 {
-		return nil
-	}
-	tx, err := r.store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := saveRoutingRuleMemberResolutionsTx(ctx, tx, resolutions); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func saveRoutingRuleMemberResolutionsTx(ctx context.Context, tx *sql.Tx, resolutions []accesscontrol.MemberResolution) error {
 	for _, raw := range resolutions {
 		resolution, err := accesscontrol.NormalizeMemberResolution(raw)

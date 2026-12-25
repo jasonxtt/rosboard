@@ -560,10 +560,6 @@ func desiredOrderMoves(desired []DesiredObject, actual []ActualObject) []PlanOpe
 	return result
 }
 
-func isAccessJumpFields(menu string, fields map[string]string) bool {
-	return isAccessFilterFields(menu, fields) && fields["action"] == "jump"
-}
-
 func isTopPriorityFilterLogicalID(logicalID string) bool {
 	return strings.HasPrefix(logicalID, "routing-rule-block:") ||
 		strings.HasPrefix(logicalID, "routing-router-block:") ||

@@ -906,13 +906,7 @@ func TestRouterOSNormalizationHelpers(t *testing.T) {
 	if _, err := ParseRouterOSBool("maybe"); err == nil {
 		t.Fatal("invalid RouterOS boolean was accepted")
 	}
-	if number, err := ParseRouterOSFloat("1.25"); err != nil || number != 1.25 {
-		t.Fatalf("ParseRouterOSFloat() = %v err=%v", number, err)
-	}
 }
-
-var _ MoveAdapter = (*MutationClient)(nil)
-var _ ExportReader = (*MutationClient)(nil)
 
 func TestMutationErrorPathDoesNotIncludeAuthorization(t *testing.T) {
 	client, err := NewMutationClientWithOptions("http://router.test", "policy", "secret", MutationClientOptions{

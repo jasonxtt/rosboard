@@ -102,7 +102,7 @@
 }
 
 .fleet-row-offline {
-  opacity: 0.62;
+  border-color: var(--err-soft);
 }
 
 .fleet-row-alert {
@@ -176,7 +176,7 @@
 .fleet-bar {
   height: 4px;
   border-radius: var(--r-pill);
-  background: var(--glass-2);
+  background: var(--stroke);
   overflow: hidden;
 }
 
@@ -334,7 +334,7 @@
   }
 
   .fleet-head-actions .search-input {
-    width: 100%;
+    width: 100% !important;
   }
 
   .page-head {

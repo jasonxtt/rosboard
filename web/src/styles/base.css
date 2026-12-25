@@ -11,6 +11,8 @@
 }
 
 html {
+  /* pages with and without a scrollbar keep the top bar in the same place */
+  scrollbar-gutter: stable;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -444,10 +446,15 @@ time,
     color var(--motion-fast);
 }
 
-/* inline SVG glyph from ui/ActionIcon inside icon buttons */
-.action-glyph {
-  display: inline-flex;
+/* inline SVG glyph from ui/Icon */
+.icon {
+  display: inline-block;
+  flex: none;
   vertical-align: middle;
+}
+
+.icon-flip {
+  transform: rotate(180deg);
 }
 
 .icon-btn:hover {
@@ -580,6 +587,9 @@ time,
   border: 1px solid var(--stroke);
   border-radius: var(--r-pill);
   padding: 3px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .seg button {
@@ -603,7 +613,7 @@ time,
 .seg button.seg-active {
   background: var(--glass-2);
   color: var(--ink);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-chip);
 }
 
 /* ---------- tables (§7) ---------- */
@@ -863,8 +873,7 @@ time,
 }
 
 .empty-state .empty-icon {
-  font-size: 30px;
-  line-height: 1;
+  color: var(--ink-3);
   margin-bottom: var(--space-1);
 }
 
@@ -1008,9 +1017,9 @@ time,
 .search-input .search-icon {
   position: absolute;
   left: 10px;
+  display: inline-flex;
   color: var(--ink-3);
   pointer-events: none;
-  font-size: 13px;
 }
 
 .search-input .search-clear {

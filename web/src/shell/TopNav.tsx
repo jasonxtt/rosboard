@@ -3,7 +3,7 @@ import { StatusDot } from '../ui/StatusDot'
 import { formatRelativeTime } from '../lib/format'
 import type { AlertEvent } from '../lib/types'
 import { useShell } from './useShell'
-import { Popover } from '../ui'
+import { Icon, Popover } from '../ui'
 import { NAV_GROUPS, NAV_ITEM_META, TOP_LEVEL_NAV, VIEW_TITLES, navGroupOf } from './views'
 
 function devicePillMeta(device: { monitoringEnabled: boolean; healthy: boolean; error?: string; routerName: string; version: string; id: string }) {
@@ -30,7 +30,7 @@ function DevicePill() {
     <Popover ariaLabel="切换设备" width={260} trigger={(open, toggle) => (
       <button
         type="button"
-        className={`devpill${current && !current.monitoringEnabled ? ' devpill-managed' : ''}`}
+        className={`devpill${current && !current.monitoringEnabled ? ' devpill-managed' : current && !current.healthy ? ' devpill-offline' : ''}`}
         onClick={toggle}
         aria-expanded={open}
         aria-haspopup="menu"
@@ -39,7 +39,7 @@ function DevicePill() {
         <StatusDot tone={currentMeta ? currentMeta.tone : 'neutral'} />
         <span className="devpill-name">{current ? current.name : '选择设备'}</span>
         <span className="devpill-state">{currentMeta ? currentMeta.state : ''}</span>
-        <span aria-hidden="true" className="devpill-chevron">▾</span>
+        <Icon name="chevronDown" size={12} />
       </button>
     )}>
       {available.map((device) => {
@@ -49,7 +49,7 @@ function DevicePill() {
             <StatusDot tone={meta.tone} />
             <span>
               {device.name}
-              {device.id === selectedDeviceId ? ' ✓' : ''}
+              {device.id === selectedDeviceId ? <Icon name="check" size={13} className="popover-check" /> : null}
               <br />
               <small>{meta.sub}</small>
             </span>
@@ -59,7 +59,7 @@ function DevicePill() {
       {available.length === 0 ? <span className="popover-item faint">暂无可用设备</span> : null}
       <hr className="divider" />
       <button type="button" className="popover-item" role="menuitem" onClick={() => navigate('fleet')}>
-        <span aria-hidden="true">▦</span>
+        <Icon name="grid" size={14} />
         <span>设备总览</span>
       </button>
     </Popover>
@@ -82,7 +82,7 @@ function AlertsBell() {
   return (
     <Popover ariaLabel="告警" width={320} trigger={(open, toggle) => (
       <button type="button" className="icon-btn" onClick={toggle} aria-expanded={open} aria-haspopup="menu" aria-label={`告警，${count} 条未读`}>
-        🔔
+        <Icon name="bell" />
         {count > 0 ? <span className="icon-btn-count">{count > 99 ? '99+' : count}</span> : null}
       </button>
     )}>
@@ -147,7 +147,7 @@ export function TopNav() {
               width={470}
               trigger={(open, toggle) => (
                 <button type="button" className={active || open ? 'on' : undefined} onClick={toggle} aria-expanded={open} aria-haspopup="menu">
-                  {group.label} <span aria-hidden="true" className="nav-chevron">▾</span>
+                  {group.label} <Icon name="chevronDown" size={12} />
                 </button>
               )}
             >
@@ -157,7 +157,7 @@ export function TopNav() {
                   const current = view === item
                   return (
                     <button key={item} type="button" role="menuitem" className={current ? 'mega-item mega-item-on' : 'mega-item'} onClick={() => navigate(item)}>
-                      <span className="mega-item-ic" aria-hidden="true">{meta?.icon ?? '·'}</span>
+                      <span className="mega-item-ic" aria-hidden="true">{meta ? <Icon name={meta.icon} size={15} /> : null}</span>
                       <span className="mega-item-text">
                         <b>{VIEW_TITLES[item]}</b>
                         {meta ? <small>{meta.desc}</small> : null}
@@ -176,7 +176,7 @@ export function TopNav() {
       <RefreshControl />
       <AlertsBell />
       <button type="button" className="icon-btn" aria-label="切换主题" title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'} onClick={() => toggleTheme()}>
-        {theme === 'dark' ? '☀️' : '🌙'}
+        <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
       </button>
       <button
         type="button"
@@ -186,7 +186,7 @@ export function TopNav() {
         aria-pressed={view === 'settings'}
         onClick={() => navigate('settings')}
       >
-        ⚙️
+        <Icon name="settings" />
       </button>
     </header>
   )
