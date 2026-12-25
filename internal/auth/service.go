@@ -168,6 +168,10 @@ func (s *Service) Login(ctx context.Context, remoteIP, username, password string
 	if err != nil {
 		return Session{}, err
 	}
+	// Abandoned sessions are never presented again, so nothing else removes them.
+	if err := s.store.DeleteExpiredAuthSessions(ctx, s.now()); err != nil {
+		return Session{}, err
+	}
 	session, persisted, err := s.newSession(account.ID)
 	if err != nil {
 		return Session{}, err
@@ -177,14 +181,6 @@ func (s *Service) Login(ctx context.Context, remoteIP, username, password string
 	}
 	session.Username = account.Username
 	return session, nil
-}
-
-// VerifyStepUp verifies the password for the administrator represented by the
-// current session. It shares login throttling and verification slots, but does
-// not create or renew a session.
-func (s *Service) VerifyStepUp(ctx context.Context, remoteIP, sessionUsername, password string) error {
-	_, err := s.verifyCredentials(ctx, remoteIP, sessionUsername, password)
-	return err
 }
 
 func (s *Service) verifyCredentials(ctx context.Context, remoteIP, username, password string) (store.AdminAccount, error) {
@@ -331,16 +327,6 @@ func (s *Service) hashPassword(password string) (string, error) {
 	}
 	hash := argon2.IDKey([]byte(password), salt, s.params.Iterations, s.params.Memory, s.params.Parallelism, s.params.KeyLength)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, s.params.Memory, s.params.Iterations, s.params.Parallelism, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(hash)), nil
-}
-
-func (s *Service) verifyPasswordLimited(password, encoded string) bool {
-	select {
-	case s.verifySlots <- struct{}{}:
-		defer func() { <-s.verifySlots }()
-		return s.verifyPassword(password, encoded)
-	default:
-		return false
-	}
 }
 
 func (s *Service) verifyPassword(password, encoded string) bool {

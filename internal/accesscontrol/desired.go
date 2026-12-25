@@ -475,10 +475,6 @@ func AccessTargetKey(ruleID, targetID string) string {
 	return strings.TrimSpace(ruleID) + "\x00" + strings.TrimSpace(targetID)
 }
 
-func LocalPrefixListName(managerID, deviceID string) string {
-	return ownership.Namespace(managerID, deviceID) + "local_" + shortHash("local:"+managerID+":"+deviceID, 10)
-}
-
 func RuleChainName(managerID, deviceID, ruleID string) string {
 	return ownership.Namespace(managerID, deviceID) + "chain_" + shortHash("policy:"+managerID+":"+deviceID+":"+ruleID, 10)
 }

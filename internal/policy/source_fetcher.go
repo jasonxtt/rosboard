@@ -115,10 +115,6 @@ type SourceFetcher struct {
 	tlsConfig   *tls.Config
 }
 
-// URLFetcher is kept as an expressive alias for callers that refer to this
-// component by its URL-fetching responsibility.
-type URLFetcher = SourceFetcher
-
 func NewSourceFetcher(options FetcherOptions) *SourceFetcher {
 	resolver := options.Resolver
 	if resolver == nil {
@@ -134,10 +130,6 @@ func NewSourceFetcher(options FetcherOptions) *SourceFetcher {
 		tlsConfig = options.TLSConfig.Clone()
 	}
 	return &SourceFetcher{resolver: resolver, dialContext: dialContext, tlsConfig: tlsConfig}
-}
-
-func NewURLFetcher(options FetcherOptions) *SourceFetcher {
-	return NewSourceFetcher(options)
 }
 
 func (f *SourceFetcher) Fetch(ctx context.Context, rawURL string, options FetchOptions) (FetchResult, error) {

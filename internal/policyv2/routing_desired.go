@@ -86,14 +86,6 @@ type routingConnectionOrder struct {
 	ruleName string
 }
 
-func buildRoutingDesired(ctx context.Context, result *DesiredResult, add func(string, routeros.MutationMenu, string, string, map[string]string), repository Repository, reader PolicyReader, managerID, deviceID string, defaultIngress TrafficIngressScope, allowDefaultIngress bool, egresses []Egress, sources []Source, rules []RoutingRule, terminals []accesscontrol.Terminal) error {
-	return buildRoutingDesiredWithOptions(ctx, result, add, repository, reader, managerID, deviceID, defaultIngress, allowDefaultIngress, egresses, sources, rules, terminals, accesscontrol.Scope{}, nil, nil)
-}
-
-func buildRoutingDesiredWithTargetScope(ctx context.Context, result *DesiredResult, add func(string, routeros.MutationMenu, string, string, map[string]string), repository Repository, reader PolicyReader, managerID, deviceID string, defaultIngress TrafficIngressScope, allowDefaultIngress bool, egresses []Egress, sources []Source, rules []RoutingRule, terminals []accesscontrol.Terminal, targetScope map[string]bool) error {
-	return buildRoutingDesiredWithOptions(ctx, result, add, repository, reader, managerID, deviceID, defaultIngress, allowDefaultIngress, egresses, sources, rules, terminals, accesscontrol.Scope{}, nil, targetScope)
-}
-
 func buildRoutingDesiredWithOptions(
 	ctx context.Context,
 	result *DesiredResult,
@@ -1561,192 +1553,6 @@ func buildRoutingFamilyFoundation(result *DesiredResult, add func(string, router
 	return table, true
 }
 
-func buildRoutingMangleFamily(result *DesiredResult, add func(string, routeros.MutationMenu, string, map[string]string), egress Egress, family EgressFamily, ingressLists map[string]string, ingressReady map[string]bool, table string, targets []*routingTargetProjection, rules []RoutingRule, terminals []accesscontrol.Terminal, egressDisabled, managerID, deviceID string) {
-	familyName := string(family.Family)
-	block := table == ""
-	mangleMenu, filterMenu := routeros.MenuIPFirewallMangle, routeros.MenuIPFirewallFilter
-	if family.Family == FamilyIPv6 {
-		mangleMenu, filterMenu = routeros.MenuIPv6FirewallMangle, routeros.MenuIPv6FirewallFilter
-	}
-	sortedRules := sortedRoutingRules(rules)
-	usedRouterTargets := make(map[string]bool)
-	executionGroups := make(map[string]routingExecutionGroup)
-	byTarget := make(map[string]*routingTargetProjection, len(targets))
-	for _, target := range targets {
-		byTarget[target.id] = target
-	}
-	for _, rule := range sortedRules {
-		if rule.EgressID != egress.ID {
-			continue
-		}
-		ruleTargets := make([]*routingTargetProjection, 0)
-		seenTargets := make(map[string]bool)
-		for _, targetID := range rule.TargetListIDs {
-			target := byTarget[targetID]
-			if target == nil || seenTargets[targetID] || !routingTargetSupportsFamily(target, family.Family) || len(routingTargetListsForRule(target, rule)) == 0 {
-				continue
-			}
-			seenTargets[targetID] = true
-			ruleTargets = append(ruleTargets, target)
-		}
-		if len(ruleTargets) == 0 {
-			continue
-		}
-		matcher, ok := compileRoutingSourceMatcher(result, add, rule, family, ingressLists, ingressReady, terminals, egress.Enabled && rule.Enabled, managerID, deviceID)
-		if !ok {
-			continue
-		}
-		disabled := "no"
-		if !egress.Enabled || !rule.Enabled {
-			disabled = "yes"
-		}
-		effectiveEnabled := egress.Enabled && rule.Enabled
-		groupKey := routingExecutionGroupKey(egress, family, table, matcher.boundary, rule, matcher.subjectList, matcher.ingressList, effectiveEnabled)
-		group, ok := executionGroups[groupKey]
-		if !ok {
-			logicalID := "routing-rule-routing:" + egress.ID + ":" + familyName + ":" + matcher.boundary
-			if matcher.boundary != "ingress" {
-				logicalID += ":" + rule.ID
-			}
-			if matcher.boundary == "ingress" || matcher.boundary == "excluded" {
-				logicalID += ":" + shortHash("ingress:"+matcher.ingressList, 8)
-			}
-			executionState := "disabled"
-			if effectiveEnabled {
-				executionState = "enabled"
-			}
-			logicalID += ":" + executionState
-			markPrefix := "rb_"
-			if block {
-				markPrefix = "rb_bl_"
-				logicalID = strings.Replace(logicalID, "routing-rule-routing:", "routing-rule-block:", 1)
-			}
-			markKey := "routing-execution-mark:" + groupKey
-			if block {
-				markKey += "\x00" + managerID + "\x00" + deviceID
-			}
-			group = routingExecutionGroup{
-				boundary: matcher.boundary, subjectList: matcher.subjectList, ingressList: matcher.ingressList,
-				inInterface: matcher.inInterface, inInterfaceList: matcher.inInterfaceList,
-				mark:      markPrefix + shortHash(markKey, 12),
-				logicalID: logicalID, enabled: effectiveEnabled,
-			}
-			executionGroups[groupKey] = group
-		}
-		for _, target := range ruleTargets {
-			for _, targetList := range routingTargetListsForRule(target, rule) {
-				fields := map[string]string{"chain": "prerouting", "dst-address-type": "!local", "connection-state": "new", "connection-mark": "no-mark", "dst-address-list": targetList, "action": "mark-connection", "new-connection-mark": group.mark, "passthrough": "yes", "disabled": disabled}
-				if matcher.boundary == "ingress" || matcher.boundary == "excluded" {
-					fields["in-interface-list"] = matcher.ingressList
-				}
-				if matcher.inInterface != "" {
-					fields["in-interface"] = matcher.inInterface
-				}
-				if matcher.inInterfaceList != "" {
-					fields["in-interface-list"] = matcher.inInterfaceList
-				}
-				if matcher.subjectList != "" {
-					if matcher.boundary == "excluded" {
-						fields["src-address-list"] = "!" + matcher.subjectList
-					} else {
-						fields["src-address-list"] = matcher.subjectList
-					}
-				}
-				logicalID := "routing-rule-connection:" + rule.ID + ":" + familyName + ":" + target.id
-				if targetList == target.keywordList {
-					logicalID += ":keyword"
-				}
-				add(logicalID, mangleMenu, "activation", fields)
-				recordRoutingConnectionOrder(result, logicalID, rule)
-			}
-		}
-		if rule.Enabled {
-			for _, target := range ruleTargets {
-				if routingTargetSupportsFamily(target, family.Family) {
-					usedRouterTargets[target.id] = true
-				}
-			}
-		}
-	}
-	if block {
-		for _, group := range executionGroups {
-			if group.enabled {
-				result.Warnings = append(result.Warnings, PlanIssue{Code: "disabled_family_drops_new_connections", Status: "warning", Family: familyName, EgressID: egress.ID, Reason: "关闭的地址族将阻断匹配策略的新连接，不会回落 main；已建立连接可持续至自然结束。DNS 的 A/AAAA 解析不变。"})
-				break
-			}
-		}
-	}
-	groupKeys := make([]string, 0, len(executionGroups))
-	for key := range executionGroups {
-		groupKeys = append(groupKeys, key)
-	}
-	sort.Strings(groupKeys)
-	for _, key := range groupKeys {
-		group := executionGroups[key]
-		disabled := "no"
-		if !group.enabled {
-			disabled = "yes"
-		}
-		if block {
-			add(group.logicalID, filterMenu, "activation", map[string]string{"chain": "forward", "connection-mark": group.mark, "action": "drop", "disabled": disabled})
-			continue
-		}
-		fields := map[string]string{"chain": "prerouting", "dst-address-type": "!local", "connection-mark": group.mark, "action": "mark-routing", "new-routing-mark": table, "passthrough": "no", "disabled": disabled}
-		if group.boundary == "ingress" {
-			fields["in-interface-list"] = group.ingressList
-		}
-		if group.boundary == "direct-interface" {
-			fields["in-interface"] = group.inInterface
-		}
-		if group.boundary == "direct-interface-list" {
-			fields["in-interface-list"] = group.inInterfaceList
-		}
-		if group.boundary == "selected" {
-			fields["src-address-list"] = group.subjectList
-		}
-		if group.boundary == "excluded" {
-			fields["in-interface-list"] = group.ingressList
-			fields["src-address-list"] = "!" + group.subjectList
-		}
-		add(group.logicalID, mangleMenu, "activation", fields)
-	}
-	if !egress.RouterOutput {
-		return
-	}
-	activeTargets := make([]*routingTargetProjection, 0)
-	for _, target := range targets {
-		if usedRouterTargets[target.id] && routingTargetSupportsFamily(target, family.Family) {
-			activeTargets = append(activeTargets, target)
-		}
-	}
-	if len(activeTargets) == 0 {
-		return
-	}
-	markPrefix := "rb_"
-	if block {
-		markPrefix = "rb_bl_"
-	}
-	routerKey := "routing-router:" + egress.ID + ":" + familyName
-	if block {
-		routerKey += "\x00" + managerID + "\x00" + deviceID
-	}
-	routerMark := markPrefix + shortHash(routerKey, 12)
-	for _, target := range activeTargets {
-		for _, targetList := range routingTargetListsForRouterOutput(target) {
-			logicalID := "routing-router-connection:" + egress.ID + ":" + familyName + ":" + target.id
-			if targetList == target.keywordList {
-				logicalID += ":keyword"
-			}
-			add(logicalID, mangleMenu, "activation", map[string]string{"chain": "output", "dst-address-type": "!local", "connection-state": "new", "connection-mark": "no-mark", "dst-address-list": targetList, "action": "mark-connection", "new-connection-mark": routerMark, "passthrough": "yes", "disabled": egressDisabled})
-		}
-	}
-	if block {
-		add("routing-router-block:"+egress.ID+":"+familyName, filterMenu, "activation", map[string]string{"chain": "output", "connection-mark": routerMark, "action": "drop", "disabled": egressDisabled})
-	} else {
-		add("routing-router-routing:"+egress.ID+":"+familyName, mangleMenu, "activation", map[string]string{"chain": "output", "connection-mark": routerMark, "action": "mark-routing", "new-routing-mark": table, "passthrough": "no", "disabled": egressDisabled})
-	}
-}
-
 func recordRoutingConnectionOrder(result *DesiredResult, logicalID string, rule RoutingRule) {
 	if result.routingConnectionOrders == nil {
 		result.routingConnectionOrders = make(map[string]routingConnectionOrder)
@@ -1979,10 +1785,6 @@ func compileRoutingSourceMatcher(result *DesiredResult, add func(string, routero
 		return routingSourceMatcher{}, false
 	}
 	return matcher, true
-}
-
-func buildRoutingSubjectList(result *DesiredResult, add func(string, routeros.MutationMenu, string, map[string]string), rule RoutingRule, family AddressFamily, terminals []accesscontrol.Terminal, listName string, enabled bool) bool {
-	return buildRoutingSubjectListForMode(result, add, rule, family, terminals, listName, enabled, SubjectModeSelected)
 }
 
 func buildRoutingSubjectListForMode(result *DesiredResult, add func(string, routeros.MutationMenu, string, map[string]string), rule RoutingRule, family AddressFamily, terminals []accesscontrol.Terminal, listName string, enabled bool, mode string) bool {
@@ -2250,22 +2052,6 @@ func routingTargetKindLabel(kind string) string {
 		return "IP"
 	}
 	return "域名"
-}
-
-func routingTargetKindsLabel(targets []*routingTargetProjection) string {
-	kinds := make(map[string]bool)
-	for _, target := range targets {
-		if target != nil {
-			kinds[routingTargetKindLabel(target.source.Kind)] = true
-		}
-	}
-	labels := make([]string, 0, len(kinds))
-	for _, kind := range []string{"域名", "IP"} {
-		if kinds[kind] {
-			labels = append(labels, kind)
-		}
-	}
-	return strings.Join(labels, "/")
 }
 
 func routingObjectCommentLabel(logicalID, strategyLabel string, target *routingTargetProjection) string {

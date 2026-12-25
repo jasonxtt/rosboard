@@ -164,11 +164,19 @@ func TestUnifiedTrafficRulesSchemaMigrationAndCRUD(t *testing.T) {
 	}
 
 	// Verify member resolution persistence.
-	if err := repo.SaveRoutingRuleMemberResolutions(ctx, []accesscontrol.MemberResolution{{
+	tx, err := repo.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := saveRoutingRuleMemberResolutionsTx(ctx, tx, []accesscontrol.MemberResolution{{
 		RuleID: kidsRule.ID, TerminalID: "term-ipad", AnchorMAC: "AA:BB:CC:DD:EE:01",
 		IPv4: []string{"10.0.0.88"}, IPv6: []string{"fd00::88"},
 	}}); err != nil {
 		t.Fatalf("save member resolutions: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	reloadedKids, err := repo.GetRoutingRule(ctx, kidsRule.ID)
 	if err != nil {

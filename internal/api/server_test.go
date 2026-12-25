@@ -388,7 +388,7 @@ func TestDeviceLifecycleArchivesBeforePurging(t *testing.T) {
 		PollIntervalSeconds: 10, RealtimePollIntervalSeconds: 1, TerminalPollIntervalSeconds: 3, SampleRetentionHours: 48,
 		Devices: []config.DeviceConfig{{ID: "edge", Name: "Edge", Enabled: true, RouterOS: config.RouterOSConfig{BaseURL: "http://10.0.0.1", Username: "admin", Password: "secret"}}},
 	}
-	if err := storage.ForDevice("edge").UpsertTerminal(ctx, "mac:test", "AA:BB:CC:DD:EE:FF", "test", time.Now()); err != nil {
+	if _, err := storage.ForDevice("edge").ApplyTerminalMetadata(ctx, nil, []store.TerminalSnapshot{{ID: "mac:test", MAC: "AA:BB:CC:DD:EE:FF", DisplayName: "test", LastSeen: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
 	server := NewServerWithAuth(cfg, nil, storage, nil, nil, nil)

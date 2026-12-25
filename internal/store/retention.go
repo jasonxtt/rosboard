@@ -44,18 +44,6 @@ func (s *Store) PruneMonitoringState(ctx context.Context, interfaceBefore, conne
 	})
 }
 
-func (s *Store) PruneInterfaceSamples(ctx context.Context, before time.Time) error {
-	return s.pruneRetention(ctx, []retentionTable{{"interface_samples", "ts", before}})
-}
-
-func (s *Store) PruneRuntimeState(ctx context.Context, connectionBefore, historyBefore time.Time) error {
-	return s.pruneRetention(ctx, []retentionTable{
-		{"connection_state", "last_seen", connectionBefore},
-		{"terminal_history", "ts", historyBefore},
-		{"load_samples", "ts", historyBefore},
-	})
-}
-
 func (s *Store) pruneRetention(ctx context.Context, tables []retentionTable) error {
 	// Visit each table once per round so a large backlog cannot prevent other
 	// tables from making progress before the pass deadline.

@@ -526,7 +526,7 @@ func TestVerifyDesiredRetriesTransientRouterOSReadAfterWrite(t *testing.T) {
 		stale: true,
 	}
 	repository := &fakeScanRepository{managerID: "manager"}
-	remaining, blockers, err := verifyDesiredWithRetry(context.Background(), mutation, repository, desired)
+	remaining, blockers, err := verifyDesiredWithRetryForDomain(context.Background(), mutation, repository, desired, PolicyDomainCombined)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,25 +702,5 @@ func TestScheduledAccessRuntimeCheckSkipsDisabledDesiredFilters(t *testing.T) {
 	}
 	if len(blockers) != 0 {
 		t.Fatalf("disabled scheduled access filters must not trigger the runtime check: %#v", blockers)
-	}
-}
-
-func TestIsAccessPlanOperationRecognizesOnlyOwnedStaleApplicationDeletes(t *testing.T) {
-	applicationDelete := PlanOperation{
-		Action: "delete", Menu: string(routeros.MenuIPDNSStatic), LogicalID: "stale:rb_deadbeef", Ownership: "owned",
-		Before: map[string]string{"address-list": applicationListPrefix + "123456789abc"},
-	}
-	if !isAccessPlanOperation(applicationDelete, nil) {
-		t.Fatal("stale owned application DNS delete must remain in an access-only plan")
-	}
-	for _, operation := range []PlanOperation{
-		{Action: "delete", Menu: string(routeros.MenuIPDNSStatic), LogicalID: "stale:rb_deadbeef", Ownership: "foreign", Before: map[string]string{"address-list": applicationListPrefix + "123456789abc"}},
-		{Action: "patch", Menu: string(routeros.MenuIPDNSStatic), LogicalID: "stale:rb_deadbeef", Ownership: "owned", Before: map[string]string{"address-list": applicationListPrefix + "123456789abc"}},
-		{Action: "delete", Menu: string(routeros.MenuIPDNSForwarders), LogicalID: "stale:rb_deadbeef", Ownership: "owned", Before: map[string]string{"address-list": applicationListPrefix + "123456789abc"}},
-		{Action: "delete", Menu: string(routeros.MenuIPDNSStatic), LogicalID: "stale:rb_deadbeef", Ownership: "owned", Before: map[string]string{"address-list": "rb_src_123456789abc"}},
-	} {
-		if isAccessPlanOperation(operation, nil) {
-			t.Fatalf("unrelated stale operation was classified as application access: %#v", operation)
-		}
 	}
 }

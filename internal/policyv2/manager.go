@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"rosboard/internal/accesscontrol"
-	"rosboard/internal/ownership"
 	"rosboard/internal/routeros"
 )
 
@@ -1949,31 +1948,6 @@ func (m *Manager) runApplyDomain(ctx context.Context, deviceID string, applier *
 	return job, true
 }
 
-func verifyDesiredWithRetry(ctx context.Context, mutation PolicyMutation, repository Repository, desired []DesiredObject) ([]PlanOperation, []PlanIssue, error) {
-	const maxAttempts = 5
-	var remaining []PlanOperation
-	var blockers []PlanIssue
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		actual, _, err := ScanManaged(ctx, mutation, repository, desired)
-		if err != nil {
-			return nil, nil, err
-		}
-		remaining, blockers = DiffDesired(desired, actual)
-		if len(remaining) == 0 || len(blockers) > 0 || attempt == maxAttempts-1 {
-			return remaining, blockers, nil
-		}
-		delay := time.Duration(attempt+1) * time.Second
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return remaining, blockers, nil
-}
-
 func verifyDesiredWithRetryForDomain(ctx context.Context, mutation PolicyMutation, repository Repository, desired []DesiredObject, domain PolicyDomain) ([]PlanOperation, []PlanIssue, error) {
 	const maxAttempts = 5
 	var remaining []PlanOperation
@@ -1997,10 +1971,6 @@ func verifyDesiredWithRetryForDomain(ctx context.Context, mutation PolicyMutatio
 		}
 	}
 	return remaining, blockers, nil
-}
-
-func activateDesiredObjects(ctx context.Context, applier *Applier, desired []DesiredObject) error {
-	return activateDesiredObjectsForDomain(ctx, applier, desired, PolicyDomainCombined)
 }
 
 func activateDesiredObjectsForDomain(ctx context.Context, applier *Applier, desired []DesiredObject, domain PolicyDomain) error {
@@ -2338,53 +2308,6 @@ func cloneInternetEgresses(values map[string][]string) map[string][]string {
 func hasDesiredMenu(desired []DesiredObject, menu routeros.MutationMenu) bool {
 	for _, object := range desired {
 		if object.Menu == string(menu) {
-			return true
-		}
-	}
-	return false
-}
-
-func isAccessPlanOperation(operation PlanOperation, accessTargetIDs []string) bool {
-	logicalID := operation.LogicalID
-	if isStaleApplicationOperation(operation) ||
-		logicalID == "access-forwarder" ||
-		strings.HasPrefix(logicalID, "access:") ||
-		strings.HasPrefix(logicalID, "access-member:") ||
-		strings.HasPrefix(logicalID, "access-target:") ||
-		strings.HasPrefix(logicalID, "access-target-dns:") ||
-		strings.HasPrefix(logicalID, "access-internet-egress:") ||
-		strings.HasPrefix(logicalID, "access-local:") ||
-		strings.HasPrefix(logicalID, "dns:access:") ||
-		strings.HasPrefix(logicalID, "dns:application:") {
-		return true
-	}
-	if !strings.HasPrefix(logicalID, "source-addr:") {
-		return false
-	}
-	parts := strings.SplitN(logicalID, ":", 3)
-	if len(parts) != 3 {
-		return false
-	}
-	for _, targetID := range accessTargetIDs {
-		if targetID == parts[1] {
-			return true
-		}
-	}
-	return false
-}
-
-func isStaleApplicationOperation(operation PlanOperation) bool {
-	if operation.Action != "delete" || operation.Ownership != "owned" || !strings.HasPrefix(operation.LogicalID, "stale:") {
-		return false
-	}
-	switch operation.Menu {
-	case string(routeros.MenuIPDNSStatic), string(routeros.MenuIPFirewallFilter), string(routeros.MenuIPv6FirewallFilter):
-	default:
-		return false
-	}
-	for _, field := range []string{"address-list", "src-address-list", "dst-address-list"} {
-		value := strings.TrimSpace(operation.Before[field])
-		if strings.HasPrefix(value, applicationListPrefix) || strings.HasPrefix(value, "rb_ac_") || ownership.IsNamespace(value) {
 			return true
 		}
 	}

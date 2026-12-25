@@ -833,9 +833,6 @@ func addMutationQuery(target *url.URL, query MutationQuery) error {
 	return nil
 }
 
-// mutationQueryKey is the single query field MutationQuery carries.
-type mutationQueryKey struct{}
-
 func decodeMutationResponse(body []byte) (MutationResponse, error) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {

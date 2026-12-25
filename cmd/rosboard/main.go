@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/klauspost/compress/gzhttp"
+	"github.com/klauspost/compress/gzip"
 	"golang.org/x/term"
 
 	"rosboard/internal/api"
@@ -128,9 +130,15 @@ func main() {
 
 	apiServer.SetUpdater(updater)
 
+	// The dashboard polls large lists and is often opened over slow links; the
+	// lowest level already removes most of the bytes.
+	compress, err := gzhttp.NewWrapper(gzhttp.CompressionLevel(gzip.BestSpeed))
+	if err != nil {
+		log.Fatalf("init compression: %v", err)
+	}
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           apiServer,
+		Handler:           compress(apiServer),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

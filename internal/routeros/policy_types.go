@@ -202,14 +202,6 @@ func ParseRouterOSInt(value string) (int64, error) {
 	return parsed, nil
 }
 
-func ParseRouterOSFloat(value string) (float64, error) {
-	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid RouterOS number %q: %w", value, err)
-	}
-	return parsed, nil
-}
-
 func decodeRouterOSObject(data []byte) (RouterOSObject, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -287,12 +279,4 @@ type MutationResponse struct {
 	Object  RouterOSObject
 	Objects []RouterOSObject
 	Raw     []byte
-}
-
-type MoveAdapter interface {
-	Move(context.Context, MutationMenu, MoveRequest) (MutationResponse, error)
-}
-
-type ExportReader interface {
-	Export(context.Context, RouterOSFields) ([]byte, error)
 }

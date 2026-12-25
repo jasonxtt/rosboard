@@ -86,10 +86,6 @@ func EgressExecutionSignature(egress Egress) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func EgressExecutionSignatureFor(egress Egress) string {
-	return EgressExecutionSignature(egress)
-}
-
 // InternalEgressName returns a readable, server-owned identity for a newly
 // created policy egress. It is presentation metadata only; execution reuse is
 // decided by EgressExecutionSignature.

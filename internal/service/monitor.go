@@ -2411,26 +2411,10 @@ func parseBool(value string) bool {
 	return strings.EqualFold(strings.TrimSpace(value), "true")
 }
 
-func totalRXBps(trafficRates map[string]routeros.MonitorTrafficEntry) float64 {
-	total := 0.0
-	for _, entry := range trafficRates {
-		total += parseFloat(entry.RXBitsPerSecond)
-	}
-	return total
-}
-
 func totalSelectedRXBps(trafficRates map[string]routeros.MonitorTrafficEntry, selected []string) float64 {
 	total := 0.0
 	for _, name := range selected {
 		total += parseFloat(trafficRates[name].RXBitsPerSecond)
-	}
-	return total
-}
-
-func totalTXBps(trafficRates map[string]routeros.MonitorTrafficEntry) float64 {
-	total := 0.0
-	for _, entry := range trafficRates {
-		total += parseFloat(entry.TXBitsPerSecond)
 	}
 	return total
 }

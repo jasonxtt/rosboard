@@ -36,7 +36,6 @@ const (
 
 var (
 	ErrRoutingRuleNotFound            = errors.New("流量规则不存在")
-	ErrRoutingRuleInUse               = errors.New("流量规则仍被引用")
 	ErrRoutingExcludedRequiresIngress = errors.New("排除来源的规则需要有效的流量入口")
 )
 
@@ -96,10 +95,6 @@ func (rule RoutingRule) UsesEgress() bool {
 	return rule.EffectiveAction() == RuleActionEgress
 }
 
-func (rule RoutingRule) IsDirect() bool {
-	return rule.EffectiveAction() == RuleActionDirect
-}
-
 func (rule RoutingRule) IsBlock() bool {
 	return rule.EffectiveAction() == RuleActionBlock
 }
@@ -126,17 +121,6 @@ type RoutingRuleRepository interface {
 	GetRoutingRule(context.Context, string) (RoutingRule, error)
 	SaveRoutingRule(context.Context, RoutingRule) (RoutingRule, error)
 	DeleteRoutingRule(context.Context, string, int64) error
-}
-
-// RoutingRuleReorderRepository persists an atomic full-list priority reorder.
-type RoutingRuleReorderRepository interface {
-	ReorderRoutingRules(context.Context, []string) ([]RoutingRule, error)
-}
-
-// RoutingRuleResolutionRepository persists confirmed auto-follow member IP
-// resolutions for unified traffic rules after RouterOS verification succeeds.
-type RoutingRuleResolutionRepository interface {
-	SaveRoutingRuleMemberResolutions(context.Context, []accesscontrol.MemberResolution) error
 }
 
 // UnifiedTrafficRulesMigrator exposes the one-time legacy access-control

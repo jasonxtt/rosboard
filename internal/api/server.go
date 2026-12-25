@@ -139,23 +139,6 @@ func NewServer(cfg config.Config, monitor *service.Monitor, assets fs.FS) *Serve
 	return NewServerWithRestart(cfg, monitor, assets, nil)
 }
 
-func NewServerWithProvisioning(cfg config.Config, monitor *service.Monitor, assets fs.FS, restart func()) *Server {
-	return &Server{
-		cfg:               cfg,
-		containers:        containers.NewServiceWithState(cfg.DataDir),
-		monitor:           monitor,
-		assets:            assets,
-		allowedCIDRs:      parseCIDRs(cfg.AllowedCIDRs),
-		trustedProxyCIDRs: parseCIDRs(cfg.TrustedProxyCIDRs.CIDRs),
-		trustAllProxies:   cfg.TrustedProxyCIDRs.TrustAll,
-		fileServer:        http.FileServer(http.FS(assets)),
-		restart:           restart,
-		tickets:           newVerificationTickets(),
-		provisioning:      newProvisioningSessions(),
-		sourceFetcher:     policy.NewSourceFetcher(policy.FetcherOptions{}),
-	}
-}
-
 func NewServerWithRestart(cfg config.Config, monitor *service.Monitor, assets fs.FS, restart func()) *Server {
 	return &Server{
 		cfg:               cfg,
@@ -178,22 +161,11 @@ func NewServerWithManager(cfg config.Config, manager *service.MonitorManager, st
 	if storage != nil {
 		authService = auth.New(storage)
 	}
-	return &Server{
-		cfg:               cfg,
-		containers:        containers.NewServiceWithState(cfg.DataDir),
-		manager:           manager,
-		store:             storage,
-		assets:            assets,
-		allowedCIDRs:      parseCIDRs(cfg.AllowedCIDRs),
-		trustedProxyCIDRs: parseCIDRs(cfg.TrustedProxyCIDRs.CIDRs),
-		trustAllProxies:   cfg.TrustedProxyCIDRs.TrustAll,
-		fileServer:        http.FileServer(http.FS(assets)),
-		restart:           restart,
-		auth:              authService,
-		tickets:           newVerificationTickets(),
-		provisioning:      newProvisioningSessions(),
-		sourceFetcher:     policy.NewSourceFetcher(policy.FetcherOptions{}),
-	}
+	server := NewServerWithRestart(cfg, nil, assets, restart)
+	server.manager = manager
+	server.store = storage
+	server.auth = authService
+	return server
 }
 
 func NewServerWithPolicyManager(cfg config.Config, manager *service.MonitorManager, storage *store.Store, assets fs.FS, restart func(), policyManager *policyv2.Manager) *Server {
@@ -650,14 +622,6 @@ func (s *Server) deviceStatuses(includeArchived bool) []service.DeviceStatus {
 		statuses = append(statuses, status)
 	}
 	return statuses
-}
-
-type connectionSettingsRequest struct {
-	Scheme   string `json:"scheme"`
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password"`
 }
 
 func (s *Server) serveConnectionSettings(writer http.ResponseWriter, request *http.Request) {
@@ -1285,16 +1249,6 @@ func parseTrafficWindow(value string) (string, time.Duration, time.Duration, boo
 	default:
 		return "", 0, 0, false
 	}
-}
-
-func routerOSBaseURL(payload connectionSettingsRequest) (string, error) {
-	if strings.TrimSpace(payload.Username) == "" {
-		return "", errors.New("username is required")
-	}
-	if payload.Password == "" {
-		return "", errors.New("password is required")
-	}
-	return normalizedRouterOSURL(payload.Scheme, payload.Host, payload.Port)
 }
 
 func normalizedRouterOSURL(rawScheme, rawHost string, rawPort int) (string, error) {

@@ -183,7 +183,7 @@ func TestMonitorTerminalDetailAndMetadataUpdateAreRaceFree(t *testing.T) {
 
 	deviceStore := storage.ForDevice("dev-race")
 	now := time.Now().UTC()
-	if err := deviceStore.UpsertTerminal(context.Background(), "mac:aa", "AA:BB:CC:DD:EE:FF", "Phone", now); err != nil {
+	if _, err := deviceStore.ApplyTerminalMetadata(context.Background(), nil, []store.TerminalSnapshot{{ID: "mac:aa", MAC: "AA:BB:CC:DD:EE:FF", DisplayName: "Phone", LastSeen: now}}); err != nil {
 		t.Fatalf("UpsertTerminal: %v", err)
 	}
 

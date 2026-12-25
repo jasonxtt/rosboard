@@ -50,9 +50,6 @@ type DiagnosticReport struct {
 // public contract name used by callers and documentation.
 type Report = DiagnosticReport
 
-// DiagnosticFinding is the explicit contract spelling for Finding.
-type DiagnosticFinding = Finding
-
 // OverallFor aggregates only findings that are explicitly allowed to affect
 // the overall state. disabled/skipped are always excluded even if a caller
 // accidentally marks them as affecting the overall state.

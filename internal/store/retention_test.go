@@ -27,7 +27,7 @@ func TestTerminalHistoryReadsOnlyLatestRows(t *testing.T) {
 	}
 	for _, id := range []string{"a", "b"} {
 		for i := 2; i <= 40; i++ {
-			if err := s.SaveTerminalHistory(ctx, id, time.Unix(int64(i*60), 0), int64(i), int64(i*2), int64(i*3)); err != nil {
+			if err := s.SaveTerminalHistories(ctx, []TerminalHistorySnapshot{{TerminalID: id, At: time.Unix(int64(i*60), 0), OnlineSeconds: int64(i), UploadBytes: int64(i * 2), DownloadBytes: int64(i * 3)}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -72,7 +72,7 @@ func TestRetentionIndexesUpgradeAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []*Store{root, child} {
-		if err := s.SaveTerminalHistory(context.Background(), "a", time.Unix(600, 0), 1, 2, 3); err != nil {
+		if err := s.SaveTerminalHistories(context.Background(), []TerminalHistorySnapshot{{TerminalID: "a", At: time.Unix(600, 0), OnlineSeconds: 1, UploadBytes: 2, DownloadBytes: 3}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"idx_terminal_history_device_ts", "idx_connection_state_device_last_seen"} {
@@ -236,7 +236,7 @@ func TestRetentionCancellationReleasesConnection(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveInterfaceSample(context.Background(), time.Now(), "sample", 1, 2); err != nil {
+	if err := s.SaveInterfaceSamples(context.Background(), time.Now(), []InterfaceSample{{Name: "sample", DownloadBps: 1, UploadBps: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	var count int
@@ -276,7 +276,7 @@ func TestRetentionYieldsToSampling(t *testing.T) {
 	}
 	for i := 0; i < 20; i++ {
 		sampleCtx, stop := context.WithTimeout(ctx, time.Second)
-		err := s.SaveInterfaceSample(sampleCtx, time.Now().Add(time.Duration(i)*time.Second), "live", 1, 2)
+		err := s.SaveInterfaceSamples(sampleCtx, time.Now().Add(time.Duration(i)*time.Second), []InterfaceSample{{Name: "live", DownloadBps: 1, UploadBps: 2}})
 		stop()
 		if err != nil {
 			t.Fatalf("sampling during maintenance: %v", err)

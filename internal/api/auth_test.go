@@ -413,7 +413,7 @@ func TestFullResetRequiresConfirmationAndReturnsToAdminSetup(t *testing.T) {
 	if err := config.Save(server.cfg.Path, server.cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.ForDevice("edge").UpsertTerminal(t.Context(), "mac:test", "AA:BB:CC:DD:EE:FF", "test", time.Now()); err != nil {
+	if _, err := storage.ForDevice("edge").ApplyTerminalMetadata(t.Context(), nil, []store.TerminalSnapshot{{ID: "mac:test", MAC: "AA:BB:CC:DD:EE:FF", DisplayName: "test", LastSeen: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
 	created := authRequest(t, server, http.MethodPost, "/api/setup/admin", `{"username":"admin","password":"1234","passwordConfirmation":"1234"}`, nil)

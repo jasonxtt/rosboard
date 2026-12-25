@@ -857,10 +857,6 @@ func SharedListName(egressName string) string {
 	return "manual_" + readableNameKey(egressName, "policy", 48) + "_lab"
 }
 
-func dedicatedListName(source Source) string {
-	return "manual_" + readableNameKey(source.Name, "source", 12) + "_" + shortHash("source:"+source.ID, 6) + "_lab"
-}
-
 // SourceListName returns the physical address-list shared by policy routing
 // and access control for one source on one RouterOS device. The readable
 // source name belongs in object comments; keeping it out of the list identity
@@ -899,21 +895,6 @@ func deterministicFakeAliasForEgress(egress Egress) string {
 		return fmt.Sprintf("2001:db8::%x", host)
 	}
 	return deterministicFakeAlias(egress.ID)
-}
-
-func uniqueSortedValues(values map[string]string) []string {
-	seen := make(map[string]bool)
-	for _, value := range values {
-		if value != "" {
-			seen[value] = true
-		}
-	}
-	result := make([]string, 0, len(seen))
-	for value := range seen {
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result
 }
 
 func sortedKeys(values map[string]string) []string {

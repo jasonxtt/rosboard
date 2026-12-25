@@ -435,7 +435,7 @@ func TestRoutingAutoSubjectProjectsOnlyUsableIPv6(t *testing.T) {
 			TerminalID: "terminal-a", Binding: "auto", AnchorMAC: "AA:BB:CC:DD:EE:FF",
 		}}},
 	}
-	if !buildRoutingSubjectList(&result, add, rule, FamilyIPv6, terminals, "routing-subject-list", true) {
+	if !buildRoutingSubjectListForMode(&result, add, rule, FamilyIPv6, terminals, "routing-subject-list", true, SubjectModeSelected) {
 		t.Fatal("usable IPv6 address should produce a subject list")
 	}
 	addresses := []string{}

@@ -46,7 +46,8 @@ func TestDiscoverInternetEgressesIncludesStandbyRoutesAndSkipsLocalInterfaces(t 
 		routeros.ReadMenuInterfaceList:       {{"name": "LAN"}},
 		routeros.ReadMenuInterfaceListMember: {{"list": "LAN", "interface": "lan"}},
 	}}
-	egresses, issues := discoverInternetEgresses(context.Background(), reader, accesscontrol.Scope{})
+	discovery := discoverInternetEgressesDetailed(context.Background(), reader, accesscontrol.Scope{})
+	egresses, issues := discovery.Egresses, discovery.Issues
 	if got := strings.Join(egresses[accesscontrol.FamilyIPv4], ","); got != "ether2,pppoe-out1,wg-out" {
 		t.Fatalf("IPv4 egresses=%q, want all configured WAN routes except local/inbound VPN", got)
 	}
@@ -75,7 +76,8 @@ func TestDiscoverInternetEgressesFallsBackToCombinedRoutingTable(t *testing.T) {
 			routeros.ReadMenuIPv6Route: fmt.Errorf("legacy IPv6 route unavailable"),
 		},
 	}
-	egresses, issues := discoverInternetEgresses(context.Background(), reader, accesscontrol.Scope{})
+	discovery := discoverInternetEgressesDetailed(context.Background(), reader, accesscontrol.Scope{})
+	egresses, issues := discovery.Egresses, discovery.Issues
 	if len(issues) != 0 || strings.Join(egresses[accesscontrol.FamilyIPv4], ",") != "wan4" || strings.Join(egresses[accesscontrol.FamilyIPv6], ",") != "wan6" {
 		t.Fatalf("combined route fallback failed: egresses=%#v issues=%#v", egresses, issues)
 	}
@@ -88,7 +90,8 @@ func TestDiscoverInternetEgressesBlocksWhenOnlyLocalDefaultRouteExists(t *testin
 		routeros.ReadMenuInterfaceList:       {{"name": "LAN"}},
 		routeros.ReadMenuInterfaceListMember: {{"list": "LAN", "interface": "lan"}},
 	}}
-	egresses, issues := discoverInternetEgresses(context.Background(), reader, accesscontrol.Scope{})
+	discovery := discoverInternetEgressesDetailed(context.Background(), reader, accesscontrol.Scope{})
+	egresses, issues := discovery.Egresses, discovery.Issues
 	if len(egresses[accesscontrol.FamilyIPv4]) != 0 || !strings.Contains(issues[accesscontrol.FamilyIPv4], "本地接口") {
 		t.Fatalf("local-only default route must be blocked: egresses=%#v issues=%#v", egresses, issues)
 	}

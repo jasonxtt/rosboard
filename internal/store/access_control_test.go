@@ -582,7 +582,7 @@ func TestMergeTerminalMovesAccessRuleMembers(t *testing.T) {
 	}, "tom"); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.MergeTerminal(ctx, "addr:10.0.0.20", "mac:aa"); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, []TerminalMerge{{FromID: "addr:10.0.0.20", ToID: "mac:aa"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	members, err := repository.ListMembers(ctx)

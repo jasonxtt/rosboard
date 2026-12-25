@@ -266,30 +266,6 @@ func trafficIngressScopesForValidation(ctx context.Context, repository Repositor
 	return result, nil
 }
 
-func routingRulesRequireTrafficIngress(ctx context.Context, repository Repository) (bool, error) {
-	routingRepository, ok := repository.(RoutingRuleRepository)
-	if !ok {
-		return true, nil
-	}
-	authority, err := routingRepository.RoutingAuthority(ctx)
-	if err != nil {
-		return false, err
-	}
-	if authority != RoutingRuleAuthorityV1 {
-		return true, nil
-	}
-	rules, err := routingRepository.ListRoutingRules(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, rule := range rules {
-		if rule.Enabled && (rule.Subject.Mode == SubjectModeAll || rule.Subject.Mode == SubjectModeExcluded) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func normalizedNames(values []string) []string {
 	seen := make(map[string]bool, len(values))
 	result := make([]string, 0, len(values))

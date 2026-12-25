@@ -498,7 +498,7 @@ func TestUpdateTerminalMetadataUpdatesSnapshotAndDetailsWithoutRefresh(t *testin
 	t.Cleanup(func() { _ = storage.Close() })
 	ctx := context.Background()
 	id := "mac:00:11:22:33:44:55"
-	if err := storage.UpsertTerminal(ctx, id, "00:11:22:33:44:55", "iphone", time.Now().UTC()); err != nil {
+	if _, err := storage.ApplyTerminalMetadata(ctx, nil, []store.TerminalSnapshot{{ID: id, MAC: "00:11:22:33:44:55", DisplayName: "iphone", LastSeen: time.Now().UTC()}}); err != nil {
 		t.Fatalf("upsert terminal: %v", err)
 	}
 	terminal := model.Terminal{ID: id, AutoName: "iphone", DisplayName: "iphone", PrimaryIPv4: "10.0.0.8"}

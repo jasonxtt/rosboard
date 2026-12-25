@@ -31,15 +31,6 @@ func DiscoverInternetEgresses(ctx context.Context, reader PolicyReader, scope ac
 	return discoverInternetEgressesDetailed(ctx, reader, scope)
 }
 
-// discoverInternetEgresses derives the interfaces that can actually carry a
-// default route on RouterOS. It considers every routing table and keeps
-// configured non-disabled standby routes, so a failover interface is already
-// covered before it becomes active.
-func discoverInternetEgresses(ctx context.Context, reader PolicyReader, scope accesscontrol.Scope) (map[string][]string, map[string]string) {
-	discovery := discoverInternetEgressesDetailed(ctx, reader, scope)
-	return discovery.Egresses, discovery.Issues
-}
-
 func discoverInternetEgressesDetailed(ctx context.Context, reader PolicyReader, scope accesscontrol.Scope) internetEgressDiscovery {
 	discovery := internetEgressDiscovery{
 		Egresses:   map[string][]string{accesscontrol.FamilyIPv4: {}, accesscontrol.FamilyIPv6: {}},

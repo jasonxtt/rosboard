@@ -312,15 +312,20 @@ func (c *Client) IPv6Neighbors(ctx context.Context) ([]IPv6Neighbor, error) {
 	return payload, err
 }
 
+// connectionProperties matches FirewallConnection. The connection table is the
+// largest response the router serves and is read every second while terminals
+// are on screen, so the router should not serialize fields nobody reads.
+const connectionProperties = ".id,protocol,src-address,src-port,dst-address,dst-port,reply-src-address,reply-src-port,reply-dst-address,reply-dst-port,orig-bytes,repl-bytes,orig-rate,repl-rate,assured,seen-reply,connection-mark,routing-mark"
+
 func (c *Client) FirewallConnectionsV4(ctx context.Context) ([]FirewallConnection, error) {
 	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ip/firewall/connection", &payload)
+	err := c.getJSON(ctx, "/rest/ip/firewall/connection?.proplist="+connectionProperties, &payload)
 	return payload, err
 }
 
 func (c *Client) FirewallConnectionsV6(ctx context.Context) ([]FirewallConnection, error) {
 	var payload []FirewallConnection
-	err := c.getJSON(ctx, "/rest/ipv6/firewall/connection", &payload)
+	err := c.getJSON(ctx, "/rest/ipv6/firewall/connection?.proplist="+connectionProperties, &payload)
 	return payload, err
 }
 

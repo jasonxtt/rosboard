@@ -120,11 +120,6 @@ type InternetEgressCandidate struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-func (scope Scope) HasFamily(family string) bool {
-	_, ok := scope.PrefixesForFamily(family)
-	return ok
-}
-
 // PrefixesForFamily returns the canonical, trusted local prefixes for one
 // address family. A malformed prefix only invalidates the family it claims;
 // an unlabelled/malformed prefix is conservatively considered relevant to the
