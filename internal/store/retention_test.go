@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestTerminalHistoriesReadsOnlyLatestRows(t *testing.T) {
+func TestTerminalHistoryReadsOnlyLatestRows(t *testing.T) {
 	root, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -37,41 +36,27 @@ func TestTerminalHistoriesReadsOnlyLatestRows(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO terminal_history VALUES ('foreign', 'a', 999999, 9, 9, 9)`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.TerminalHistories(ctx, []string{"b", "a", "a", "missing"}, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("unexpected map keys: %v", got)
-	}
 	for _, id := range []string{"a", "b"} {
-		want, err := s.TerminalHistory(ctx, id, 30)
+		got, err := s.TerminalHistory(ctx, id, 30)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(got[id], want) || len(got[id]) != 30 {
-			t.Fatalf("wrong history for %s", id)
+		if len(got) != 30 {
+			t.Fatalf("%s: got %d entries, want 30", id, len(got))
 		}
-		for i, entry := range got[id] {
+		for i, entry := range got {
 			n := int64(40 - i)
 			if entry.Timestamp.Unix() != n*60 || entry.OnlineSeconds != n || entry.TotalUploadBytes != n*2 || entry.TotalDownloadBytes != n*3 {
 				t.Fatalf("wrong history entry: %+v", entry)
 			}
 		}
 	}
-	for _, limit := range []int{0, -1} {
-		got, err := s.TerminalHistories(ctx, []string{"a"}, limit)
-		if err != nil || len(got) != 0 {
-			t.Fatalf("limit %d: %v %v", limit, got, err)
-		}
-	}
-	got, err = s.TerminalHistories(ctx, nil, 30)
-	if err != nil || got == nil || len(got) != 0 {
-		t.Fatalf("empty ids: %v %v", got, err)
+	if got, err := s.TerminalHistory(ctx, "missing", 30); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("missing terminal: %v %v", got, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if got, err := s.TerminalHistories(canceled, []string{"a"}, 30); got != nil || !errors.Is(err, context.Canceled) {
+	if got, err := s.TerminalHistory(canceled, "a", 30); got != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation returned %v %v", got, err)
 	}
 }
@@ -302,9 +287,9 @@ func TestRetentionYieldsToSampling(t *testing.T) {
 	}
 }
 
-// Run explicitly with -run '^$' -bench BenchmarkTerminalHistoriesLargeHistory
+// Run explicitly with -run '^$' -bench BenchmarkTerminalHistoryLargeHistory
 // -benchtime=3x. Setup represents the Issue #38 scale and is outside timing.
-func BenchmarkTerminalHistoriesLargeHistory(b *testing.B) {
+func BenchmarkTerminalHistoryLargeHistory(b *testing.B) {
 	s, err := Open(b.TempDir())
 	if err != nil {
 		b.Fatal(err)
@@ -314,17 +299,13 @@ func BenchmarkTerminalHistoriesLargeHistory(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	ids := make([]string, 49)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("terminal-%d", i+1)
-	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		history, err := s.TerminalHistories(context.Background(), ids, 30)
+		history, err := s.TerminalHistory(context.Background(), "terminal-7", 30)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if len(history) != 49 || len(history[ids[0]]) != 30 {
+		if len(history) != 30 {
 			b.Fatal("unexpected history result")
 		}
 	}

@@ -3,6 +3,8 @@ package service
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,10 +27,35 @@ type routeAttribution struct {
 	State            string
 }
 
+// routeMatcher answers "which route does this connection take" from tables
+// compiled once per route refresh, because it runs for every connection on
+// every rate poll. The zero value has no rules and no routes.
 type routeMatcher struct {
-	rules    []routeros.RoutingRule
-	routes   []routeros.RoutingRoute
-	topology interfaceTopology
+	rules  []compiledRule
+	tables map[string]*compiledTable
+}
+
+type compiledRule struct {
+	source, destination prefixMatch
+	interfaceName       string
+	table               string
+	id, name            string
+	discards, lookup    bool
+	// Routes this short or shorter are ignored; -1 when unset.
+	minPrefix int
+}
+
+// prefixMatch is a rule address condition: any address, one prefix, or (when
+// the configured prefix cannot be parsed) nothing.
+type prefixMatch struct {
+	any    bool
+	prefix netip.Prefix
+}
+
+type compiledTable struct {
+	// Prefix lengths present per family, longest first.
+	lengths4, lengths6 []int
+	winners            map[netip.Prefix]routeAttribution
 }
 
 type interfaceTopology struct {
@@ -38,12 +65,172 @@ type interfaceTopology struct {
 }
 
 func newRouteMatcher(rules []routeros.RoutingRule, routes []routeros.RoutingRoute) routeMatcher {
-	return routeMatcher{rules: rules, routes: routes}
+	matcher := routeMatcher{tables: compileTables(routes)}
+	for index, rule := range rules {
+		// Rules are only consulted for unmarked connections, so a rule that
+		// requires a routing mark can never match.
+		if parseBool(rule.Disabled) || strings.TrimSpace(rule.RoutingMark) != "" {
+			continue
+		}
+		action := strings.ToLower(strings.TrimSpace(rule.Action))
+		compiled := compiledRule{
+			source:        compilePrefixMatch(rule.SrcAddress),
+			destination:   compilePrefixMatch(rule.DstAddress),
+			interfaceName: strings.TrimSpace(rule.Interface),
+			table:         normalizedTable(rule.Table),
+			id:            stableRuleID(rule, index),
+			name:          preferredName(rule.Comment, fmt.Sprintf("rule #%d", index+1)),
+			discards:      action == "drop" || action == "unreachable",
+			lookup:        strings.EqualFold(rule.Action, "lookup"),
+			minPrefix:     -1,
+		}
+		if minimum, err := strconv.Atoi(strings.TrimSpace(rule.MinPrefix)); err == nil {
+			compiled.minPrefix = minimum
+		}
+		matcher.rules = append(matcher.rules, compiled)
+	}
+	return matcher
 }
 
+// withTopology resolves the physical egress of every route. Call it while
+// building the matcher, before sharing it.
 func (m routeMatcher) withTopology(topology interfaceTopology) routeMatcher {
-	m.topology = topology
+	for _, table := range m.tables {
+		for prefix, winner := range table.winners {
+			winner.EgressInterfaces = nil
+			for _, name := range winner.RouteInterfaces {
+				winner.EgressInterfaces = appendUniqueString(winner.EgressInterfaces, topology.physicalEgress(name))
+			}
+			table.winners[prefix] = winner
+		}
+	}
 	return m
+}
+
+func compileTables(routes []routeros.RoutingRoute) map[string]*compiledTable {
+	type candidate struct {
+		route    routeros.RoutingRoute
+		id       string
+		distance int64
+	}
+	candidates := map[string]map[netip.Prefix][]candidate{}
+	for index, route := range routes {
+		if parseBool(route.Disabled) || !parseBool(route.Active) {
+			continue
+		}
+		table := normalizedTable(route.RoutingTable)
+		if candidates[table] == nil {
+			candidates[table] = map[netip.Prefix][]candidate{}
+		}
+		for _, prefix := range routePrefixes(route.DstAddress) {
+			candidates[table][prefix] = append(candidates[table][prefix], candidate{route: route, id: stableRouteID(route, index), distance: parseInt(route.Distance)})
+		}
+	}
+
+	tables := make(map[string]*compiledTable, len(candidates))
+	for name, byPrefix := range candidates {
+		table := &compiledTable{winners: make(map[netip.Prefix]routeAttribution, len(byPrefix))}
+		for prefix, group := range byPrefix {
+			sort.SliceStable(group, func(i, j int) bool { return group[i].distance < group[j].distance })
+			best := group[0]
+			winner := routeAttribution{Destination: best.route.DstAddress, RouteID: best.id, State: "inferred"}
+			for _, item := range group {
+				if item.distance != best.distance || item.route.DstAddress != best.route.DstAddress {
+					break
+				}
+				gateway, routeInterface := routeGatewayAndInterface(item.route)
+				winner.RouteIDs = append(winner.RouteIDs, item.id)
+				winner.Gateways = appendUniqueString(winner.Gateways, gateway)
+				winner.RouteInterfaces = appendUniqueString(winner.RouteInterfaces, routeInterface)
+			}
+			if len(winner.RouteIDs) > 1 {
+				winner.State = "ambiguous"
+			}
+			table.winners[prefix] = winner
+			if prefix.Addr().Is4() {
+				table.lengths4 = append(table.lengths4, prefix.Bits())
+			} else {
+				table.lengths6 = append(table.lengths6, prefix.Bits())
+			}
+		}
+		table.lengths4 = descendingUnique(table.lengths4)
+		table.lengths6 = descendingUnique(table.lengths6)
+		tables[name] = table
+	}
+	return tables
+}
+
+func descendingUnique(values []int) []int {
+	slices.Sort(values)
+	values = slices.Compact(values)
+	slices.Reverse(values)
+	return values
+}
+
+// routePrefixes parses a route destination. RouterOS omits the destination of
+// a default route, which then covers whichever family is being looked up.
+func routePrefixes(destination string) []netip.Prefix {
+	destination = strings.TrimSpace(destination)
+	if destination == "" {
+		return []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0), netip.PrefixFrom(netip.IPv6Unspecified(), 0)}
+	}
+	if !strings.Contains(destination, "/") {
+		address, ok := parseAddress(destination)
+		if !ok {
+			return nil
+		}
+		return []netip.Prefix{netip.PrefixFrom(address, address.BitLen())}
+	}
+	prefix, err := netip.ParsePrefix(destination)
+	if err != nil {
+		return nil
+	}
+	return []netip.Prefix{prefix.Masked()}
+}
+
+func compilePrefixMatch(value string) prefixMatch {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "0.0.0.0/0" || value == "::/0" {
+		return prefixMatch{any: true}
+	}
+	prefix, err := netip.ParsePrefix(value)
+	if err != nil {
+		return prefixMatch{}
+	}
+	return prefixMatch{prefix: prefix.Masked()}
+}
+
+func (p prefixMatch) contains(address netip.Addr) bool {
+	return p.any || p.prefix.Contains(address)
+}
+
+// parseAddress accepts what net.ParseIP accepts, as a comparable value.
+func parseAddress(value string) (netip.Addr, bool) {
+	address, err := netip.ParseAddr(strings.TrimSpace(value))
+	if err != nil || address.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return address.Unmap(), true
+}
+
+// lookup finds the longest matching prefix that is longer than minPrefix.
+func (t *compiledTable) lookup(address netip.Addr, minPrefix int) (routeAttribution, bool) {
+	if t == nil {
+		return routeAttribution{}, false
+	}
+	lengths := t.lengths6
+	if address.Is4() {
+		lengths = t.lengths4
+	}
+	for _, bits := range lengths {
+		if bits <= minPrefix {
+			break
+		}
+		if winner, ok := t.winners[netip.PrefixFrom(address, bits).Masked()]; ok {
+			return winner, true
+		}
+	}
+	return routeAttribution{}, false
 }
 
 func newInterfaceTopology(interfaces []routeros.Interface, ethernet []routeros.EthernetInterface, pppoe []routeros.PPPoEClient, vlans []routeros.VLANInterface, bridgePorts []routeros.BridgePort) interfaceTopology {
@@ -113,118 +300,51 @@ func (t interfaceTopology) physicalEgress(name string) string {
 	return ""
 }
 
-func (m routeMatcher) match(family, source, destination, inputInterface, routingMark string) routeAttribution {
-	destinationIP := net.ParseIP(strings.TrimSpace(destination))
-	if destinationIP == nil {
+func (m routeMatcher) match(source, destination, inputInterface, routingMark string) routeAttribution {
+	destinationAddress, ok := parseAddress(destination)
+	if !ok {
 		return routeAttribution{State: "unavailable", Basis: "invalid destination"}
 	}
-	table := strings.TrimSpace(routingMark)
-	basis := "routing mark"
-	var matchedRule routeros.RoutingRule
-	matchedRuleIndex := -1
-	if table == "" {
-		basis = "routing rule"
-		for index, rule := range m.rules {
-			if parseBool(rule.Disabled) || !addressMatches(source, rule.SrcAddress) || !addressMatches(destination, rule.DstAddress) {
+
+	result := routeAttribution{Table: strings.TrimSpace(routingMark), Basis: "routing mark", State: "inferred"}
+	rule := compiledRule{minPrefix: -1}
+	if result.Table == "" {
+		result.Table, result.Basis = "main", "main table"
+		// An unparsable source leaves the zero address, which no prefix contains.
+		sourceAddress, _ := parseAddress(source)
+		for _, candidate := range m.rules {
+			if !candidate.source.contains(sourceAddress) || !candidate.destination.contains(destinationAddress) {
 				continue
 			}
-			if mark := strings.TrimSpace(rule.RoutingMark); mark != "" && mark != routingMark {
-				continue
-			}
-			if required := strings.TrimSpace(rule.Interface); required != "" {
+			if candidate.interfaceName != "" {
 				if inputInterface == "" {
 					return routeAttribution{State: "unavailable", Basis: "incoming interface unavailable"}
 				}
-				if required != inputInterface {
+				if candidate.interfaceName != inputInterface {
 					continue
 				}
 			}
-			matchedRule = rule
-			matchedRuleIndex = index
-			table = strings.TrimSpace(rule.Table)
-			if table == "" {
-				table = "main"
-			}
+			rule = candidate
+			result.Table, result.Basis = rule.table, "routing rule"
+			result.Rule, result.RuleID = rule.name, rule.id
 			break
 		}
-		if table == "" {
-			table = "main"
-			basis = "main table"
+		if rule.discards {
+			return result
 		}
 	}
 
-	attribution := routeAttribution{Table: table, Basis: basis, State: "inferred"}
-	if matchedRuleIndex >= 0 {
-		attribution.RuleID = stableRuleID(matchedRule, matchedRuleIndex)
-		attribution.Rule = preferredName(matchedRule.Comment, fmt.Sprintf("rule #%d", matchedRuleIndex+1))
-		switch strings.ToLower(strings.TrimSpace(matchedRule.Action)) {
-		case "drop", "unreachable":
-			return attribution
-		}
+	winner, found := m.tables[result.Table].lookup(destinationAddress, rule.minPrefix)
+	if !found && rule.lookup && result.Table != "main" {
+		result.Table, result.Basis = "main", "routing rule fallback"
+		winner, found = m.tables["main"].lookup(destinationAddress, -1)
 	}
-
-	candidates := make([]struct {
-		index    int
-		route    routeros.RoutingRoute
-		prefix   int
-		distance int64
-	}, 0)
-	for index, route := range m.routes {
-		if parseBool(route.Disabled) || !parseBool(route.Active) || normalizedTable(route.RoutingTable) != normalizedTable(table) {
-			continue
-		}
-		_, network, err := net.ParseCIDR(normalizeRoutePrefix(route.DstAddress, family))
-		if err != nil || !network.Contains(destinationIP) {
-			continue
-		}
-		ones, _ := network.Mask.Size()
-		if matchedRuleIndex >= 0 && strings.TrimSpace(matchedRule.MinPrefix) != "" {
-			minimum, parseErr := strconv.Atoi(strings.TrimSpace(matchedRule.MinPrefix))
-			if parseErr == nil && ones <= minimum {
-				continue
-			}
-		}
-		candidates = append(candidates, struct {
-			index    int
-			route    routeros.RoutingRoute
-			prefix   int
-			distance int64
-		}{index: index, route: route, prefix: ones, distance: parseInt(route.Distance)})
+	if !found {
+		result.State = "unavailable"
+		return result
 	}
-	if len(candidates) == 0 && matchedRuleIndex >= 0 && strings.EqualFold(matchedRule.Action, "lookup") && normalizedTable(table) != "main" {
-		fallback := newRouteMatcher(nil, m.routes).withTopology(m.topology).match(family, source, destination, inputInterface, "main")
-		fallback.Rule = attribution.Rule
-		fallback.RuleID = attribution.RuleID
-		fallback.Basis = "routing rule fallback"
-		return fallback
-	}
-	if len(candidates) == 0 {
-		attribution.State = "unavailable"
-		return attribution
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].prefix != candidates[j].prefix {
-			return candidates[i].prefix > candidates[j].prefix
-		}
-		return candidates[i].distance < candidates[j].distance
-	})
-	best := candidates[0]
-	attribution.Destination = best.route.DstAddress
-	attribution.RouteID = stableRouteID(best.route, best.index)
-	for _, candidate := range candidates {
-		if candidate.prefix != best.prefix || candidate.distance != best.distance || candidate.route.DstAddress != best.route.DstAddress {
-			break
-		}
-		gateway, routeInterface := routeGatewayAndInterface(candidate.route)
-		attribution.RouteIDs = append(attribution.RouteIDs, stableRouteID(candidate.route, candidate.index))
-		attribution.Gateways = appendUniqueString(attribution.Gateways, gateway)
-		attribution.RouteInterfaces = appendUniqueString(attribution.RouteInterfaces, routeInterface)
-		attribution.EgressInterfaces = appendUniqueString(attribution.EgressInterfaces, m.topology.physicalEgress(routeInterface))
-	}
-	if len(attribution.RouteIDs) > 1 {
-		attribution.State = "ambiguous"
-	}
-	return attribution
+	winner.Table, winner.Basis, winner.Rule, winner.RuleID = result.Table, result.Basis, result.Rule, result.RuleID
+	return winner
 }
 
 func routeGatewayAndInterface(route routeros.RoutingRoute) (string, string) {
@@ -252,33 +372,6 @@ func appendUniqueString(values []string, value string) []string {
 		}
 	}
 	return append(values, value)
-}
-
-func addressMatches(address, prefix string) bool {
-	prefix = strings.TrimSpace(prefix)
-	if prefix == "" || prefix == "0.0.0.0/0" || prefix == "::/0" {
-		return true
-	}
-	ip := net.ParseIP(strings.TrimSpace(address))
-	_, network, err := net.ParseCIDR(prefix)
-	return err == nil && ip != nil && network.Contains(ip)
-}
-
-func normalizeRoutePrefix(prefix, family string) string {
-	prefix = strings.TrimSpace(prefix)
-	if prefix != "" {
-		if strings.Contains(prefix, "/") {
-			return prefix
-		}
-		if strings.Contains(prefix, ":") {
-			return prefix + "/128"
-		}
-		return prefix + "/32"
-	}
-	if family == "ipv6" {
-		return "::/0"
-	}
-	return "0.0.0.0/0"
 }
 
 func normalizedTable(table string) string {

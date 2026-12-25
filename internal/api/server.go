@@ -466,7 +466,7 @@ func (s *Server) serveAPI(writer http.ResponseWriter, request *http.Request) {
 			writeError(writer, http.StatusBadRequest, "window must be one of 5m, 1h, 6h, or 24h")
 			return
 		}
-		samples, err := monitor.TrafficHistory(request.Context(), time.Now().UTC().Add(-window), bucket)
+		samples, err := monitor.TrafficHistory(request.Context(), time.Now().UTC(), window, bucket)
 		if err != nil {
 			writeError(writer, http.StatusInternalServerError, "failed to load traffic history")
 			return
@@ -1428,6 +1428,11 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 			writeError(writer, http.StatusNotFound, "terminal not found")
 			return
 		}
+		detail, err = monitor.WithHistory(request.Context(), detail)
+		if err != nil {
+			writeError(writer, http.StatusInternalServerError, "failed to load terminal history")
+			return
+		}
 		writeJSON(writer, http.StatusOK, detail)
 		return
 	}
@@ -1453,6 +1458,9 @@ func (s *Server) serveTerminalAPI(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 		detail, err := monitor.UpdateTerminalMetadata(request.Context(), terminalID, customName)
+		if err == nil {
+			detail, err = monitor.WithHistory(request.Context(), detail)
+		}
 		if errors.Is(err, store.ErrTerminalNotFound) {
 			writeError(writer, http.StatusNotFound, "terminal not found")
 			return

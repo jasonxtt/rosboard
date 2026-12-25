@@ -49,12 +49,14 @@ type Monitor struct {
 	resourceDetailAt  int
 	routeMu           sync.RWMutex
 	routeLookup       routeMatcher
+	trafficHistory    trafficHistory
 }
 
 const (
 	viewerHeartbeatTTL           = 30 * time.Second
 	idlePollInterval             = 60 * time.Second
 	resourceDetailRequestTimeout = 2 * time.Second
+	terminalHistoryEntries       = 30
 )
 
 func NewMonitor(cfg config.Config, client *routeros.Client, store *store.Store, logger *log.Logger) *Monitor {
@@ -648,7 +650,7 @@ func refreshTerminalRateProjection(details map[string]model.TerminalDetail, loca
 }
 
 func terminalConnectionRow(family string, connection routeros.FirewallConnection, view connectionView, routeLookup routeMatcher, primaryInterface string) model.TerminalConnection {
-	attribution := routeLookup.match(family, view.LocalAddress, remoteAddress(connection, view.LocalAddress), primaryInterface, connection.RoutingMark)
+	attribution := routeLookup.match(view.LocalAddress, remoteAddress(connection, view.LocalAddress), primaryInterface, connection.RoutingMark)
 	return model.TerminalConnection{
 		Key: firewallConnectionKey(family, connection), Family: family,
 		Protocol: strings.ToLower(connection.Protocol), Line: "未知",
@@ -760,6 +762,18 @@ func (m *Monitor) TerminalDetail(id string) (model.TerminalDetail, bool) {
 	return cloneTerminalDetail(detail), true
 }
 
+// WithHistory adds the stored snapshots to a terminal detail. Only the detail
+// page shows them, so the collector does not load them for every terminal.
+func (m *Monitor) WithHistory(ctx context.Context, detail model.TerminalDetail) (model.TerminalDetail, error) {
+	history, err := m.store.TerminalHistory(ctx, detail.Terminal.ID, terminalHistoryEntries)
+	if err != nil {
+		return model.TerminalDetail{}, err
+	}
+	detail.History = history
+	detail.Capabilities = terminalCapabilities(history)
+	return detail, nil
+}
+
 func (m *Monitor) UpdateTerminalMetadata(ctx context.Context, id, customName string) (model.TerminalDetail, error) {
 	m.metadataMu.Lock()
 	defer m.metadataMu.Unlock()
@@ -805,11 +819,12 @@ func mergeLatestTerminalMetadata(terminals []model.Terminal, details map[string]
 			detail.FamilySummaries[family] = summary
 		}
 		details[id] = detail
-		for index := range terminals {
-			if terminals[index].ID == id {
-				applyTerminalMetadata(&terminals[index], current.Terminal.CustomName)
-				break
-			}
+	}
+	for index := range terminals {
+		id := terminals[index].ID
+		current, known := currentDetails[id]
+		if _, ok := details[id]; ok && known {
+			applyTerminalMetadata(&terminals[index], current.Terminal.CustomName)
 		}
 	}
 }
@@ -897,54 +912,6 @@ func downsampleLoadSamples(samples []model.LoadSample, bucket time.Duration) []m
 		result = result[len(result)-360:]
 	}
 	return result
-}
-
-func (m *Monitor) TrafficHistory(ctx context.Context, since time.Time, bucket time.Duration) ([]model.RateSample, error) {
-	m.mu.RLock()
-	interfaces := m.trafficScope.selectedNames()
-	m.mu.RUnlock()
-	samples, err := m.store.LoadInterfaceSamples(ctx, interfaces, since)
-	if err != nil {
-		return nil, err
-	}
-	return downsampleRateSamples(samples, bucket), nil
-}
-
-func downsampleRateSamples(samples []model.RateSample, bucket time.Duration) []model.RateSample {
-	if len(samples) == 0 || bucket <= time.Second {
-		return latestRateSamples(samples, 360)
-	}
-	type aggregate struct {
-		at       time.Time
-		upload   float64
-		download float64
-		count    int
-	}
-	ordered := make([]aggregate, 0, len(samples))
-	for _, sample := range samples {
-		at := sample.Timestamp.Truncate(bucket)
-		if len(ordered) == 0 || !ordered[len(ordered)-1].at.Equal(at) {
-			ordered = append(ordered, aggregate{at: at})
-		}
-		current := &ordered[len(ordered)-1]
-		current.upload += sample.UploadBps
-		current.download += sample.DownloadBps
-		current.count++
-	}
-	result := make([]model.RateSample, 0, len(ordered))
-	for _, item := range ordered {
-		result = append(result, model.RateSample{
-			Timestamp: item.at, UploadBps: item.upload / float64(item.count), DownloadBps: item.download / float64(item.count),
-		})
-	}
-	return latestRateSamples(result, 360)
-}
-
-func latestRateSamples(samples []model.RateSample, limit int) []model.RateSample {
-	if limit <= 0 || len(samples) <= limit {
-		return samples
-	}
-	return samples[len(samples)-limit:]
 }
 
 func (m *Monitor) InterfaceDetail(ctx context.Context, name string, since time.Time) (model.InterfaceDetail, bool, error) {
@@ -1767,13 +1734,11 @@ func (m *Monitor) buildTerminals(
 	}
 
 	metadata := make([]store.TerminalSnapshot, 0, len(builders))
-	builderIDs := make([]string, 0, len(builders))
 	for _, builder := range builders {
 		metadata = append(metadata, store.TerminalSnapshot{
 			ID: builder.ID, MAC: builder.MACAddress, DisplayName: builder.DisplayName,
 			IPv4: mapKeys(builder.IPv4), IPv6: mapKeys(builder.IPv6), LastSeen: builder.LastSeen, SeenAt: now,
 		})
-		builderIDs = append(builderIDs, builder.ID)
 	}
 	previousTotals, err := m.store.ApplyTerminalMetadata(ctx, merges, metadata)
 	if err != nil {
@@ -1810,16 +1775,11 @@ func (m *Monitor) buildTerminals(
 	if err := m.store.SaveTerminalHistories(ctx, historySnapshots); err != nil {
 		return nil, nil, err
 	}
-	historiesByID, err := m.store.TerminalHistories(ctx, builderIDs, 30)
-	if err != nil {
-		return nil, nil, err
-	}
 
 	terminals := make([]model.Terminal, 0, len(builders))
 	details := make(map[string]model.TerminalDetail, len(builders))
 	for _, builder := range builders {
 		total := totalsByID[builder.ID]
-		history := historiesByID[builder.ID]
 
 		terminal := model.Terminal{
 			ID:                 builder.ID,
@@ -1881,10 +1841,8 @@ func (m *Monitor) buildTerminals(
 		})
 
 		details[builder.ID] = model.TerminalDetail{
-			Terminal:     terminal,
-			Connections:  sortConnections(connectionMap[builder.ID]),
-			History:      history,
-			Capabilities: terminalCapabilities(history),
+			Terminal:    terminal,
+			Connections: sortConnections(connectionMap[builder.ID]),
 			FamilySummaries: map[string]model.Terminal{
 				"ipv4": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv4"),
 				"ipv6": terminalFamilySummary(terminal, connectionMap[builder.ID], "ipv6"),
@@ -2173,10 +2131,10 @@ func deriveRouterAddresses(addresses []routeros.IPAddress, ipv6Addresses []route
 
 func assignedIP(value string) string {
 	value = strings.TrimSpace(value)
-	if ip, _, err := net.ParseCIDR(value); err == nil {
-		return ip.String()
+	if address, ok := parseAddress(value); ok {
+		return address.String()
 	}
-	if ip := net.ParseIP(value); ip != nil {
+	if ip, _, err := net.ParseCIDR(value); err == nil {
 		return ip.String()
 	}
 	return ""
@@ -2315,10 +2273,11 @@ func parseCIDRs(values []string) []*net.IPNet {
 }
 
 func containsIP(networks []*net.IPNet, address string) bool {
-	ip := net.ParseIP(strings.TrimSpace(address))
-	if ip == nil {
+	parsed, ok := parseAddress(address)
+	if !ok {
 		return false
 	}
+	ip := net.IP(parsed.AsSlice())
 	for _, network := range networks {
 		if network.Contains(ip) {
 			return true

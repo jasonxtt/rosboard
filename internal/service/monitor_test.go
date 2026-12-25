@@ -805,25 +805,6 @@ func TestDownsampleRateSamplesAveragesBuckets(t *testing.T) {
 	}
 }
 
-func TestDownsampleRateSamplesCapsNewestBuckets(t *testing.T) {
-	start := time.Unix(1_700_000_000, 0).UTC().Truncate(time.Minute)
-	samples := make([]model.RateSample, 361)
-	for index := range samples {
-		samples[index] = model.RateSample{
-			Timestamp: start.Add(time.Duration(index) * time.Minute),
-			UploadBps: float64(index),
-		}
-	}
-
-	got := downsampleRateSamples(samples, time.Minute)
-	if len(got) != 360 {
-		t.Fatalf("expected 360 newest buckets, got %d", len(got))
-	}
-	if !got[0].Timestamp.Equal(start.Add(time.Minute)) || got[len(got)-1].UploadBps != 360 {
-		t.Fatalf("unexpected retained bucket range: first=%s last=%#v", got[0].Timestamp, got[len(got)-1])
-	}
-}
-
 func TestDownsampleLoadSamplesAveragesAndIgnoresUnknownConnections(t *testing.T) {
 	start := time.Unix(1_700_000_000, 0).UTC().Truncate(4 * time.Minute)
 	samples := []model.LoadSample{

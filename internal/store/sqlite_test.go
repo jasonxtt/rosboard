@@ -370,11 +370,11 @@ func TestTerminalBatchPreservesConnectionDeltaAndHistory(t *testing.T) {
 	if err := device.SaveTerminalHistories(ctx, []TerminalHistorySnapshot{{TerminalID: "mac:edge", At: at, UploadBytes: 0, DownloadBytes: 0}}); err != nil {
 		t.Fatal(err)
 	}
-	history, err := device.TerminalHistories(ctx, []string{"mac:edge"}, 30)
+	history, err := device.TerminalHistory(ctx, "mac:edge", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history["mac:edge"]) != 1 || history["mac:edge"][0].Timestamp.Unix() != at.Unix()-at.Unix()%60 {
+	if len(history) != 1 || history[0].Timestamp.Unix() != at.Unix()-at.Unix()%60 {
 		t.Fatalf("unexpected terminal history: %#v", history)
 	}
 }
