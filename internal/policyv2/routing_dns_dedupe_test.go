@@ -109,16 +109,46 @@ func TestDedupeRoutingDNSStaticPrefersEnabledProjection(t *testing.T) {
 func TestDedupeRoutingDNSStaticKeepsDistinctIdentities(t *testing.T) {
 	entries := []routingDNSStaticEntry{
 		{egressID: "wan-a", targetID: "list-a", domain: "example.com", fields: map[string]string{"name": "example.com", "type": "FWD", "forward-to": "rosboard_fwd", "address-list": "rb_a", "disabled": "no", "match-subdomain": "yes"}},
-		{egressID: "wan-a", targetID: "list-b", domain: "example.com", fields: map[string]string{"name": "example.com", "type": "FWD", "forward-to": "rosboard_fwd", "address-list": "rb_b", "disabled": "no", "match-subdomain": "no"}},
+		{egressID: "wan-a", targetID: "list-b", domain: "www.example.com", fields: map[string]string{"name": "www.example.com", "type": "FWD", "forward-to": "rosboard_fwd", "address-list": "rb_b", "disabled": "no", "match-subdomain": "no"}},
 		{egressID: "wan-b", targetID: "list-a", domain: "example.com", fields: map[string]string{"name": "example.com", "type": "FWD", "forward-to": "rosboard_fwd2", "address-list": "rb_c", "disabled": "no", "match-subdomain": "yes"}},
 	}
 
 	result := DesiredResult{}
 	kept := dedupeRoutingDNSStaticEntries(&result, entries)
 	if len(kept) != 3 {
-		t.Fatalf("entries differing in match-subdomain or forwarder are not duplicates, got %d: %#v", len(kept), kept)
+		t.Fatalf("entries differing in name or forwarder are not duplicates, got %d: %#v", len(kept), kept)
 	}
 	if len(result.Warnings) != 0 {
 		t.Fatalf("distinct identities must not warn, got %#v", result.Warnings)
+	}
+}
+
+// RouterOS ignores match-subdomain in its duplicate check, so a list that has a
+// domain both as DOMAIN and DOMAIN-SUFFIX must project only the suffix.
+func TestDedupeRoutingDNSStaticMergesExactIntoSuffix(t *testing.T) {
+	entry := func(targetID, matchSubdomain, disabled string) routingDNSStaticEntry {
+		return routingDNSStaticEntry{egressID: "wan-a", targetID: targetID, domain: "example.com", fields: map[string]string{
+			"name": "example.com", "type": "FWD", "forward-to": "rosboard_fwd", "disabled": disabled, "match-subdomain": matchSubdomain,
+		}}
+	}
+	for _, test := range []struct {
+		name          string
+		entries       []routingDNSStaticEntry
+		wantSubdomain string
+		wantWarnings  int
+	}{
+		{"same list", []routingDNSStaticEntry{entry("a", "no", "no"), entry("a", "yes", "no")}, "yes", 0},
+		{"two lists", []routingDNSStaticEntry{entry("a", "no", "no"), entry("b", "yes", "no")}, "yes", 1},
+		{"suffix first", []routingDNSStaticEntry{entry("a", "yes", "no"), entry("b", "no", "no")}, "yes", 1},
+		{"disabled suffix", []routingDNSStaticEntry{entry("a", "no", "no"), entry("b", "yes", "yes")}, "no", 1},
+	} {
+		result := DesiredResult{}
+		kept := dedupeRoutingDNSStaticEntries(&result, test.entries)
+		if len(kept) != 1 || kept[0].fields["match-subdomain"] != test.wantSubdomain || kept[0].fields["disabled"] != "no" {
+			t.Errorf("%s: unexpected entries %#v", test.name, kept)
+		}
+		if len(result.Warnings) != test.wantWarnings {
+			t.Errorf("%s: warnings=%#v, want %d", test.name, result.Warnings, test.wantWarnings)
+		}
 	}
 }
