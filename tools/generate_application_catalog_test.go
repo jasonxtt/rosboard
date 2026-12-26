@@ -21,7 +21,7 @@ func numberedDomains(prefix string, count int) []string {
 	return rules
 }
 
-func TestBuildCatalogChoosesSourcesByContent(t *testing.T) {
+func TestBuildCatalogPrefersMetaCubeX(t *testing.T) {
 	meta := fstest.MapFS{
 		metaSiteDirectory + "youtube.yaml":          rulesFile("DOMAIN-SUFFIX,youtube.com"),
 		metaSiteDirectory + "anthropic.yaml":        rulesFile("DOMAIN-SUFFIX,claude.com"),
@@ -40,6 +40,7 @@ func TestBuildCatalogChoosesSourcesByContent(t *testing.T) {
 		"rule/Clash/Claude/Claude.yaml":                     rulesFile("DOMAIN-SUFFIX,claude.ai"),
 		"rule/Clash/ABC/ABC.yaml":                           rulesFile("DOMAIN-SUFFIX,abchina.com"),
 		"rule/Clash/Ubuntu/Ubuntu.yaml":                     rulesFile(append(numberedDomains("ubuntu", 5), "DOMAIN-SUFFIX,ubuntu.com")...),
+		"rule/Clash/OnlyBm7/OnlyBm7.yaml":                   rulesFile("DOMAIN-SUFFIX,only.example"),
 		"rule/Clash/Telegram/Telegram.yaml":                 rulesFile("DOMAIN-SUFFIX,t.me", "IP-CIDR,91.108.4.0/22"),
 		"rule/Clash/Google/Google.yaml":                     rulesFile("DOMAIN-SUFFIX,google.com", "IP-CIDR,142.250.0.0/15"),
 		"rule/Clash/Some App/Some App_Domain.yaml":          rulesFile("DOMAIN,app.example"),
@@ -65,10 +66,11 @@ func TestBuildCatalogChoosesSourcesByContent(t *testing.T) {
 	want := map[string]sources{
 		"youtube":     {rule: metaSiteDirectory + "youtube.yaml", ip: "rule/Clash/YouTube/YouTube.yaml"},
 		"claude":      {rule: metaSiteDirectory + "anthropic.yaml"},
-		"abc":         {rule: "rule/Clash/ABC/ABC.yaml"},
-		"ubuntu":      {rule: "rule/Clash/Ubuntu/Ubuntu.yaml"},
+		"abc":         {rule: metaSiteDirectory + "abc.yaml"},
+		"ubuntu":      {rule: metaSiteDirectory + "ubuntu.yaml"},
+		"onlybm7":     {rule: "rule/Clash/OnlyBm7/OnlyBm7.yaml"},
 		"telegram":    {rule: metaSiteDirectory + "telegram.yaml", ip: metaIPDirectory + "telegram.yaml"},
-		"google":      {rule: metaSiteDirectory + "google.yaml", ip: "rule/Clash/Google/Google.yaml"},
+		"google":      {rule: metaSiteDirectory + "google.yaml", ip: metaIPDirectory + "google.yaml"},
 		"some-app":    {rule: "rule/Clash/Some App/Some App_Domain.yaml"},
 		"split":       {rule: "rule/Clash/Split/Split_Classical.yaml"},
 		"huge":        {rule: "rule/Clash/Huge/Huge.yaml", incomplete: true},

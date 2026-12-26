@@ -35,9 +35,10 @@ func TestDefaultRegistryChoosesSourcePerKind(t *testing.T) {
 	for _, test := range []struct{ id, domain, ip string }{
 		{"claude", meta + "geosite/classical/anthropic.yaml", meta + "geosite/classical/anthropic.yaml"},
 		{"telegram", meta + "geosite/classical/telegram.yaml", meta + "geoip/classical/telegram.yaml"},
-		{"google", meta + "geosite/classical/google.yaml", bm7 + "Google/Google.yaml"},
-		{"abc", bm7 + "ABC/ABC.yaml", bm7 + "ABC/ABC.yaml"},
-		{"tencent", bm7 + "Tencent/Tencent_Classical.yaml", bm7 + "Tencent/Tencent_Classical.yaml"},
+		{"google", meta + "geosite/classical/google.yaml", meta + "geoip/classical/google.yaml"},
+		{"abc", meta + "geosite/classical/abc.yaml", meta + "geosite/classical/abc.yaml"},
+		{"tencent", meta + "geosite/classical/tencent.yaml", bm7 + "Tencent/Tencent_Classical.yaml"},
+		{"proxy", bm7 + "Proxy/Proxy_Classical.yaml", bm7 + "Proxy/Proxy_Classical.yaml"},
 	} {
 		preset, ok := Default().Get(test.id)
 		if !ok || preset.URLForKind("domain") != test.domain || preset.URLForKind("ip") != test.ip {

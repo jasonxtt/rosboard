@@ -33,7 +33,7 @@
     "id": "17zuoye",
     "name": "17zuoye",
     "category": "其他",
-    "rulePath": "rule/Clash/17zuoye/17zuoye.yaml"
+    "rulePath": "geo/geosite/classical/17zuoye.yaml"
   },
   {
     "id": "2kgames",
@@ -87,7 +87,7 @@
     "id": "51job",
     "name": "51Job",
     "category": "其他",
-    "rulePath": "rule/Clash/51Job/51Job.yaml"
+    "rulePath": "geo/geosite/classical/51job.yaml"
   },
   {
     "id": "51nod",
@@ -141,7 +141,7 @@
     "id": "abc",
     "name": "ABC",
     "category": "其他",
-    "rulePath": "rule/Clash/ABC/ABC.yaml"
+    "rulePath": "geo/geosite/classical/abc.yaml"
   },
   {
     "id": "afp",
@@ -354,7 +354,8 @@
     "id": "alibaba",
     "name": "Alibaba",
     "category": "开发与服务",
-    "rulePath": "rule/Clash/Alibaba/Alibaba_Classical.yaml"
+    "rulePath": "geo/geosite/classical/alibaba.yaml",
+    "ipPath": "rule/Clash/Alibaba/Alibaba_Classical.yaml"
   },
   {
     "id": "all4",
@@ -773,7 +774,7 @@
     "id": "cas",
     "name": "CAS",
     "category": "其他",
-    "rulePath": "rule/Clash/CAS/CAS.yaml"
+    "rulePath": "geo/geosite/classical/cas.yaml"
   },
   {
     "id": "cbs",
@@ -839,7 +840,7 @@
     "id": "cnki",
     "name": "CNKI",
     "category": "其他",
-    "rulePath": "rule/Clash/CNKI/CNKI.yaml"
+    "rulePath": "geo/geosite/classical/cnki.yaml"
   },
   {
     "id": "cnn",
@@ -981,7 +982,7 @@
     "id": "chinatelecom",
     "name": "ChinaTelecom",
     "category": "其他",
-    "rulePath": "rule/Clash/ChinaTelecom/ChinaTelecom.yaml"
+    "rulePath": "geo/geosite/classical/chinatelecom.yaml"
   },
   {
     "id": "chinatest",
@@ -1080,7 +1081,7 @@
     "id": "comodo",
     "name": "Comodo",
     "category": "其他",
-    "rulePath": "rule/Clash/Comodo/Comodo.yaml"
+    "rulePath": "geo/geosite/classical/comodo.yaml"
   },
   {
     "id": "contentful",
@@ -1122,7 +1123,7 @@
     "id": "dazn",
     "name": "DAZN",
     "category": "其他",
-    "rulePath": "rule/Clash/DAZN/DAZN.yaml"
+    "rulePath": "geo/geosite/classical/dazn.yaml"
   },
   {
     "id": "dmm",
@@ -1159,7 +1160,7 @@
     "id": "dandanzan",
     "name": "DanDanZan",
     "category": "其他",
-    "rulePath": "rule/Clash/DanDanZan/DanDanZan.yaml"
+    "rulePath": "geo/geosite/classical/dandanzan.yaml"
   },
   {
     "id": "dandanplay",
@@ -1207,7 +1208,7 @@
     "id": "didi",
     "name": "DiDi",
     "category": "其他",
-    "rulePath": "rule/Clash/DiDi/DiDi.yaml"
+    "rulePath": "geo/geosite/classical/didi.yaml"
   },
   {
     "id": "dilianwangluo",
@@ -1273,7 +1274,7 @@
     "id": "discoveryplus",
     "name": "DiscoveryPlus",
     "category": "其他",
-    "rulePath": "rule/Clash/DiscoveryPlus/DiscoveryPlus.yaml"
+    "rulePath": "geo/geosite/classical/discoveryplus.yaml"
   },
   {
     "id": "disney",
@@ -1357,7 +1358,7 @@
     "id": "duowan",
     "name": "DuoWan",
     "category": "其他",
-    "rulePath": "rule/Clash/DuoWan/DuoWan.yaml"
+    "rulePath": "geo/geosite/classical/duowan.yaml"
   },
   {
     "id": "duolingo",
@@ -1394,7 +1395,7 @@
     "id": "eastmoney",
     "name": "EastMoney",
     "category": "其他",
-    "rulePath": "rule/Clash/EastMoney/EastMoney.yaml"
+    "rulePath": "geo/geosite/classical/eastmoney.yaml"
   },
   {
     "id": "easyprivacy",
@@ -1674,7 +1675,7 @@
     "name": "Google",
     "category": "系统服务",
     "rulePath": "geo/geosite/classical/google.yaml",
-    "ipPath": "rule/Clash/Google/Google.yaml"
+    "ipPath": "geo/geoip/classical/google.yaml"
   },
   {
     "id": "googledrive",
@@ -1873,7 +1874,7 @@
     "id": "huya",
     "name": "HuYa",
     "category": "其他",
-    "rulePath": "rule/Clash/HuYa/HuYa.yaml"
+    "rulePath": "geo/geosite/classical/huya.yaml"
   },
   {
     "id": "huashutv",
@@ -1927,7 +1928,7 @@
     "id": "hupu",
     "name": "Hupu",
     "category": "其他",
-    "rulePath": "rule/Clash/Hupu/Hupu.yaml"
+    "rulePath": "geo/geosite/classical/hupu.yaml"
   },
   {
     "id": "ibm",
@@ -2011,7 +2012,7 @@
     "id": "japonx",
     "name": "Japonx",
     "category": "其他",
-    "rulePath": "rule/Clash/Japonx/Japonx.yaml"
+    "rulePath": "geo/geosite/classical/japonx.yaml"
   },
   {
     "id": "jetbrains",
@@ -2119,7 +2120,7 @@
     "id": "kingsoft",
     "name": "Kingsoft",
     "category": "其他",
-    "rulePath": "rule/Clash/Kingsoft/Kingsoft.yaml"
+    "rulePath": "geo/geosite/classical/kingsoft.yaml"
   },
   {
     "id": "koudaishishang",
@@ -2131,7 +2132,7 @@
     "id": "ku6",
     "name": "Ku6",
     "category": "其他",
-    "rulePath": "rule/Clash/Ku6/Ku6.yaml"
+    "rulePath": "geo/geosite/classical/ku6.yaml"
   },
   {
     "id": "kukemusic",
@@ -2380,7 +2381,7 @@
     "id": "meizu",
     "name": "MeiZu",
     "category": "其他",
-    "rulePath": "rule/Clash/MeiZu/MeiZu.yaml"
+    "rulePath": "geo/geosite/classical/meizu.yaml"
   },
   {
     "id": "miwu",
@@ -2416,7 +2417,7 @@
     "id": "mogujie",
     "name": "Mogujie",
     "category": "其他",
-    "rulePath": "rule/Clash/Mogujie/Mogujie.yaml"
+    "rulePath": "geo/geosite/classical/mogujie.yaml"
   },
   {
     "id": "mojitianqi",
@@ -2501,7 +2502,8 @@
     "id": "netease",
     "name": "NetEase",
     "category": "其他",
-    "rulePath": "rule/Clash/NetEase/NetEase.yaml"
+    "rulePath": "geo/geosite/classical/netease.yaml",
+    "ipPath": "rule/Clash/NetEase/NetEase.yaml"
   },
   {
     "id": "neteasemusic",
@@ -2689,7 +2691,7 @@
     "id": "pptv",
     "name": "PPTV",
     "category": "其他",
-    "rulePath": "rule/Clash/PPTV/PPTV.yaml"
+    "rulePath": "geo/geosite/classical/pptv.yaml"
   },
   {
     "id": "psbc",
@@ -2888,7 +2890,7 @@
     "id": "rthk",
     "name": "RTHK",
     "category": "其他",
-    "rulePath": "rule/Clash/RTHK/RTHK.yaml"
+    "rulePath": "geo/geosite/classical/rthk.yaml"
   },
   {
     "id": "rakuten",
@@ -2942,7 +2944,7 @@
     "id": "ruanmei",
     "name": "RuanMei",
     "category": "其他",
-    "rulePath": "rule/Clash/RuanMei/RuanMei.yaml"
+    "rulePath": "geo/geosite/classical/ruanmei.yaml"
   },
   {
     "id": "sfexpress",
@@ -2960,7 +2962,7 @@
     "id": "smzdm",
     "name": "SMZDM",
     "category": "其他",
-    "rulePath": "rule/Clash/SMZDM/SMZDM.yaml"
+    "rulePath": "geo/geosite/classical/smzdm.yaml"
   },
   {
     "id": "stun",
@@ -3184,7 +3186,7 @@
     "id": "suning",
     "name": "SuNing",
     "category": "其他",
-    "rulePath": "rule/Clash/SuNing/SuNing.yaml"
+    "rulePath": "geo/geosite/classical/suning.yaml"
   },
   {
     "id": "sublimetext",
@@ -3245,7 +3247,7 @@
     "id": "taikang",
     "name": "TaiKang",
     "category": "其他",
-    "rulePath": "rule/Clash/TaiKang/TaiKang.yaml"
+    "rulePath": "geo/geosite/classical/taikang.yaml"
   },
   {
     "id": "taiwangood",
@@ -3276,7 +3278,7 @@
     "id": "teambition",
     "name": "Teambition",
     "category": "其他",
-    "rulePath": "rule/Clash/Teambition/Teambition.yaml"
+    "rulePath": "geo/geosite/classical/teambition.yaml"
   },
   {
     "id": "teams",
@@ -3316,7 +3318,8 @@
     "id": "tencent",
     "name": "Tencent",
     "category": "其他",
-    "rulePath": "rule/Clash/Tencent/Tencent_Classical.yaml"
+    "rulePath": "geo/geosite/classical/tencent.yaml",
+    "ipPath": "rule/Clash/Tencent/Tencent_Classical.yaml"
   },
   {
     "id": "tencentvideo",
@@ -3415,7 +3418,7 @@
     "id": "tumblr",
     "name": "Tumblr",
     "category": "其他",
-    "rulePath": "rule/Clash/Tumblr/Tumblr.yaml"
+    "rulePath": "geo/geosite/classical/tumblr.yaml"
   },
   {
     "id": "twitch",
@@ -3451,7 +3454,7 @@
     "id": "uc",
     "name": "UC",
     "category": "其他",
-    "rulePath": "rule/Clash/UC/UC.yaml"
+    "rulePath": "geo/geosite/classical/uc.yaml"
   },
   {
     "id": "ucloud",
@@ -3487,7 +3490,7 @@
     "id": "ubuntu",
     "name": "Ubuntu",
     "category": "其他",
-    "rulePath": "rule/Clash/Ubuntu/Ubuntu.yaml"
+    "rulePath": "geo/geosite/classical/ubuntu.yaml"
   },
   {
     "id": "udacity",
@@ -3547,7 +3550,7 @@
     "id": "verizon",
     "name": "Verizon",
     "category": "其他",
-    "rulePath": "rule/Clash/Verizon/Verizon.yaml"
+    "rulePath": "geo/geosite/classical/verizon.yaml"
   },
   {
     "id": "vidoltv",
@@ -3770,7 +3773,8 @@
     "id": "xiaomi",
     "name": "XiaoMi",
     "category": "其他",
-    "rulePath": "rule/Clash/XiaoMi/XiaoMi.yaml"
+    "rulePath": "geo/geosite/classical/xiaomi.yaml",
+    "ipPath": "rule/Clash/XiaoMi/XiaoMi.yaml"
   },
   {
     "id": "xiaoyuankeji",
@@ -3800,13 +3804,13 @@
     "id": "xueqiu",
     "name": "XueQiu",
     "category": "其他",
-    "rulePath": "rule/Clash/XueQiu/XueQiu.yaml"
+    "rulePath": "geo/geosite/classical/xueqiu.yaml"
   },
   {
     "id": "xunlei",
     "name": "Xunlei",
     "category": "其他",
-    "rulePath": "rule/Clash/Xunlei/Xunlei.yaml"
+    "rulePath": "geo/geosite/classical/xunlei.yaml"
   },
   {
     "id": "yyets",
@@ -3879,13 +3883,13 @@
     "id": "yuanfudao",
     "name": "YuanFuDao",
     "category": "其他",
-    "rulePath": "rule/Clash/YuanFuDao/YuanFuDao.yaml"
+    "rulePath": "geo/geosite/classical/yuanfudao.yaml"
   },
   {
     "id": "yunfanjiasu",
     "name": "YunFanJiaSu",
     "category": "其他",
-    "rulePath": "rule/Clash/YunFanJiaSu/YunFanJiaSu.yaml"
+    "rulePath": "geo/geosite/classical/yunfanjiasu.yaml"
   },
   {
     "id": "zdns",
@@ -4018,7 +4022,7 @@
     "id": "iflytek",
     "name": "iFlytek",
     "category": "其他",
-    "rulePath": "rule/Clash/iFlytek/iFlytek.yaml"
+    "rulePath": "geo/geosite/classical/iflytek.yaml"
   },
   {
     "id": "iqiyi",
@@ -4043,13 +4047,13 @@
     "id": "ifanr",
     "name": "ifanr",
     "category": "其他",
-    "rulePath": "rule/Clash/ifanr/ifanr.yaml"
+    "rulePath": "geo/geosite/classical/ifanr.yaml"
   },
   {
     "id": "mytvsuper",
     "name": "myTVSUPER",
     "category": "其他",
-    "rulePath": "rule/Clash/myTVSUPER/myTVSUPER.yaml"
+    "rulePath": "geo/geosite/classical/mytvsuper.yaml"
   },
   {
     "id": "zhanqi",

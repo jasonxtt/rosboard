@@ -49,10 +49,7 @@ type catalogEntry struct {
 }
 
 // metaNameByID maps presets to a MetaCubeX geosite list with another name.
-// An empty value keeps Blackmatrix7: the lists share a name but not a subject,
-// such as abc (Agricultural Bank of China there, the US broadcaster here).
 var metaNameByID = map[string]string{
-	"abc":              "",
 	"abematv":          "abema",
 	"advertising":      "category-ads-all",
 	"advertisinglite":  "category-ads-all",
@@ -81,13 +78,9 @@ var metaNameByID = map[string]string{
 	"xiecheng":         "ctrip",
 }
 
-// metaDespiteCoverage lists presets whose larger Blackmatrix7 list is mostly
-// throwaway CDN and tracker hostnames rather than missing coverage.
-var metaDespiteCoverage = map[string]bool{"bilibili": true, "kuaishou": true, "lastfm": true}
-
 // metaIPNames are the application lists in MetaCubeX geoip; the rest are
-// countries. google is left out because it covers every Google Cloud customer.
-var metaIPNames = map[string]bool{"cloudflare": true, "cloudfront": true, "facebook": true, "fastly": true, "netflix": true, "telegram": true, "twitter": true}
+// countries.
+var metaIPNames = map[string]bool{"cloudflare": true, "cloudfront": true, "facebook": true, "fastly": true, "google": true, "netflix": true, "telegram": true, "twitter": true}
 
 var categoryByID = map[string]string{
 	"115":               "服务",
@@ -235,7 +228,7 @@ func chooseSources(entry *catalogEntry, meta, bm7 fs.FS, directory string, files
 		}
 	}
 
-	metaPath, err := chooseMetaPath(entry.ID, meta, bm7Domains)
+	metaPath, err := chooseMetaPath(entry.ID, meta)
 	if err != nil {
 		return err
 	}
@@ -258,16 +251,12 @@ func chooseSources(entry *catalogEntry, meta, bm7 fs.FS, directory string, files
 	return nil
 }
 
-// chooseMetaPath returns the MetaCubeX domain list for a preset, or "" to keep
-// Blackmatrix7. A same-named list that is at most half the size and misses
-// most of the Blackmatrix7 domains would lose coverage, so it is not used.
-func chooseMetaPath(id string, meta fs.FS, bm7Domains []policy.ParsedRule) (string, error) {
+// chooseMetaPath returns the MetaCubeX domain list for a preset, or "" when
+// MetaCubeX has none and Blackmatrix7 is used instead.
+func chooseMetaPath(id string, meta fs.FS) (string, error) {
 	name, mapped := metaNameByID[id]
 	if !mapped {
 		name = id
-	}
-	if name == "" {
-		return "", nil
 	}
 	metaPath := metaSiteDirectory + name + ".yaml"
 	domains, _, err := loadRules(meta, metaPath)
@@ -280,34 +269,7 @@ func chooseMetaPath(id string, meta fs.FS, bm7Domains []policy.ParsedRule) (stri
 	if len(domains) == 0 {
 		return "", nil
 	}
-	if !mapped && !metaDespiteCoverage[id] && len(domains)*2 <= len(bm7Domains) && coveredRules(bm7Domains, domains)*2 < len(bm7Domains) {
-		return "", nil
-	}
 	return metaPath, nil
-}
-
-// coveredRules counts the rules whose domain is matched by the candidate list.
-func coveredRules(rules, candidate []policy.ParsedRule) int {
-	exact, suffixes := make(map[string]bool), make(map[string]bool)
-	for _, rule := range candidate {
-		switch rule.Type {
-		case policy.RuleTypeExact:
-			exact[rule.Domain] = true
-		case policy.RuleTypeSuffix:
-			suffixes[rule.Domain] = true
-		}
-	}
-	count := 0
-	for _, rule := range rules {
-		matched := exact[rule.Domain]
-		for domain, more := rule.Domain, true; !matched && more; _, domain, more = strings.Cut(domain, ".") {
-			matched = suffixes[domain]
-		}
-		if matched {
-			count++
-		}
-	}
-	return count
 }
 
 // loadRules reads one file with the parser rosboard uses at runtime, so a list
