@@ -1203,13 +1203,14 @@ func sortRoutingDNSStaticEntries(entries []routingDNSStaticEntry) {
 
 // dedupeRoutingDNSStaticEntries merges deferred DNS Static entries whose
 // RouterOS identity collides. RouterOS rejects enabling a second DNS Static
-// entry with the same name, type, forward-to and match-subdomain/regexp as an
-// already enabled one ("failure: entry already exists") even when their
-// address-list or comment differ, so two target lists of the same egress that
-// both contain a domain cannot both be projected. Entries are assumed to be
-// sorted by sortRoutingDNSStaticEntries; the first entry per identity wins,
+// entry with the same name, type, forward-to and regexp as an already enabled
+// one ("failure: entry already exists") even when their address-list,
+// match-subdomain or comment differ, so two target lists of the same egress
+// that both contain a domain cannot both be projected. Entries are assumed to
+// be sorted by sortRoutingDNSStaticEntries; the first entry per identity wins,
 // except that a disabled projection always loses to an enabled one from an
-// active consumer. Every merge emits one warning naming both target lists.
+// active consumer, and an exact name loses to a suffix, which also covers it.
+// Merging two target lists emits one warning naming both.
 func dedupeRoutingDNSStaticEntries(result *DesiredResult, entries []routingDNSStaticEntry) []routingDNSStaticEntry {
 	if len(entries) == 0 {
 		return entries
@@ -1231,9 +1232,13 @@ func dedupeRoutingDNSStaticEntries(result *DesiredResult, entries []routingDNSSt
 			continue
 		}
 		winner, loser := kept[index], entry
-		if winner.fields["disabled"] == "yes" && loser.fields["disabled"] == "no" {
+		if winner.fields["disabled"] == "yes" && loser.fields["disabled"] == "no" ||
+			winner.fields["disabled"] == loser.fields["disabled"] && winner.fields["match-subdomain"] == "no" && loser.fields["match-subdomain"] == "yes" {
 			winner, loser = loser, winner
 			kept[index] = winner
+		}
+		if winner.targetID == loser.targetID {
+			continue
 		}
 		key := mergeKey{egressID: winner.egressID, winner: winner.targetID, loser: loser.targetID}
 		domainsByMerge[key] = append(domainsByMerge[key], loser.domain)
@@ -1283,11 +1288,11 @@ func dedupeRoutingDNSStaticEntries(result *DesiredResult, entries []routingDNSSt
 }
 
 // dnsStaticIdentityKey returns the field identity RouterOS uses to reject
-// duplicate DNS Static entries. address-list and comment are deliberately
-// excluded: RouterOS ignores them in its duplicate check.
+// duplicate DNS Static entries. address-list, match-subdomain and comment are
+// deliberately excluded: RouterOS ignores them in its duplicate check.
 func dnsStaticIdentityKey(fields map[string]string) string {
 	return strings.Join([]string{
-		fields["name"], fields["type"], fields["forward-to"], fields["regexp"], fields["address"], fields["match-subdomain"],
+		fields["name"], fields["type"], fields["forward-to"], fields["regexp"], fields["address"],
 	}, "\x00")
 }
 

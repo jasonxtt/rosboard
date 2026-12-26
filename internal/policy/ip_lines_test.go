@@ -62,9 +62,19 @@ func TestParseIPLinesCanonicalizesHostBits(t *testing.T) {
 	}
 }
 
+func TestParseIPRulesAcceptIPv6WrittenAsIPCIDR(t *testing.T) {
+	result, err := ParseClashYAMLIP([]byte("payload:\n    - IP-CIDR,91.108.4.0/22\n    - IP-CIDR,2001:67c:4e8::/48\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ParsedRule{{Type: RuleTypeIPCIDR, Domain: "91.108.4.0/22"}, {Type: RuleTypeIP6, Domain: "2001:67c:4e8::/48"}}
+	if len(result.Rules) != 2 || result.Rules[0] != want[0] || result.Rules[1] != want[1] {
+		t.Fatalf("rules=%#v, want %#v", result.Rules, want)
+	}
+}
+
 func TestParseIPLinesFamilyMismatchesAndInvalid(t *testing.T) {
 	text := strings.Join([]string{
-		"IP-CIDR,2001:67c:4e8::/48",
 		"IP-CIDR6,91.108.0.0/16",
 		"999.1.2.3",
 		"91.108.0.0/99",
@@ -79,7 +89,7 @@ func TestParseIPLinesFamilyMismatchesAndInvalid(t *testing.T) {
 	if len(result.Rules) != 0 {
 		t.Fatalf("expected no valid rules, got %#v", result.Rules)
 	}
-	if result.Ignored["IP-CIDR"] != 1 || result.Ignored["IP-CIDR6"] != 1 {
+	if result.Ignored["IP-CIDR6"] != 1 {
 		t.Fatalf("family mismatches not reported: %#v", result.Ignored)
 	}
 	if result.Ignored["DOMAIN"] != 1 || result.Ignored["invalid"] != 4 {

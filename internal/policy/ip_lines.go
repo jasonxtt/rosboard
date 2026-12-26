@@ -167,8 +167,10 @@ func parseIPRule(raw string) (RuleType, string, error) {
 	if err != nil {
 		return typ, "", err
 	}
+	// Clash treats IP-CIDR6 as an alias, and MetaCubeX writes IPv6 prefixes as
+	// plain IP-CIDR.
 	if typ == RuleTypeIPCIDR && !isIPv4 {
-		return typ, "", errors.New("IP-CIDR requires an IPv4 address")
+		typ = RuleTypeIP6
 	}
 	if typ == RuleTypeIP6 && isIPv4 {
 		return typ, "", errors.New("IP-CIDR6 requires an IPv6 address")

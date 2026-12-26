@@ -103,7 +103,7 @@ export type TargetListPreview = {
   size?: number
 }
 
-export type ApplicationPreset = { id: string; name: string; category?: string; aliases: string[]; rulePath?: string; ruleURL: string }
+export type ApplicationPreset = { id: string; name: string; category?: string; aliases: string[]; rulePath?: string; ruleURL: string; ipURL?: string; incomplete?: boolean }
 export type ApplicationPresetSelection = { presetId: string; previewId: string; requestedKinds: Array<'domain' | 'ip'> }
 export type PresetPreview = {
   previewId: string
@@ -720,8 +720,51 @@ function parseApplicationPresets(value: unknown): ApplicationPreset[] {
   if (!Array.isArray(rawPresets)) throw new CanonicalPolicyError('服务返回了无效的应用预设目录', 200, 'invalid_catalog', value)
   return rawPresets.map((item) => {
     const object = objectValue(item)
-    return { id: stringValue(object.id), name: stringValue(object.name), category: stringValue(object.category) || undefined, aliases: stringArray(object.aliases), rulePath: stringValue(object.rulePath) || undefined, ruleURL: stringValue(object.ruleURL) }
+    return { id: stringValue(object.id), name: stringValue(object.name), category: stringValue(object.category) || undefined, aliases: stringArray(object.aliases), rulePath: stringValue(object.rulePath) || undefined, ruleURL: stringValue(object.ruleURL), ipURL: stringValue(object.ipURL) || undefined, incomplete: booleanValue(object.incomplete) }
   })
+}
+
+/** The upstream file a preset's domain or IP list comes from. */
+export function presetRuleURL(preset: ApplicationPreset, kind: 'domain' | 'ip'): string {
+  return (kind === 'ip' && preset.ipURL) || preset.ruleURL
+}
+
+/** Upstream repository name shown for built-in preset rules. */
+export function ruleSourceName(url: string | undefined): string {
+  if (url?.includes('/MetaCubeX/')) return 'MetaCubeX'
+  if (url?.includes('/blackmatrix7/')) return 'blackmatrix7'
+  return ''
+}
+
+/** In-use preset lists still read from a source the catalog has since replaced. */
+export function outdatedPresetTargets<T extends TargetList>(targets: T[], presets: ApplicationPreset[]): T[] {
+  const byID = new Map(presets.map((preset) => [preset.id, preset]))
+  return targets.filter((target) => {
+    const preset = target.sourceType === 'preset' && !target.pendingDeletion ? byID.get(target.presetId ?? '') : undefined
+    return preset !== undefined && target.usage.routingRuleCount + target.usage.accessRuleCount > 0 && target.url !== presetRuleURL(preset, target.kind)
+  })
+}
+
+/** Reads the new source of each outdated list and plans the switch; nothing is saved until the plan is applied. */
+export async function planPresetSourceSwitch(deviceID: string, targets: TargetList[]): Promise<{ envelope: PlanEnvelope | null; failed: string[] }> {
+  const kindsByPreset = new Map<string, TargetList[]>()
+  for (const target of targets) {
+    const presetId = target.presetId ?? ''
+    kindsByPreset.set(presetId, [...(kindsByPreset.get(presetId) ?? []), target])
+  }
+  const presetSelections: ApplicationPresetSelection[] = []
+  const failed: string[] = []
+  for (const [presetId, lists] of kindsByPreset) {
+    try {
+      const preview = await previewApplicationPreset(deviceID, presetId)
+      const available = lists.filter((list) => preview[list.kind].validRules > 0)
+      failed.push(...lists.filter((list) => !available.includes(list)).map((list) => list.name))
+      if (available.length) presetSelections.push({ presetId, previewId: preview.previewId, requestedKinds: available.map((list) => list.kind) })
+    } catch {
+      failed.push(...lists.map((list) => list.name))
+    }
+  }
+  return { envelope: presetSelections.length ? await generatePolicyPlan(deviceID, 'structural', { presetSelections }) : null, failed }
 }
 
 export function fetchApplicationPresets(signal?: AbortSignal) { return requestJSON('/api/application-presets', '', { cache: 'no-store', credentials: 'same-origin', signal }, parseApplicationPresets) }

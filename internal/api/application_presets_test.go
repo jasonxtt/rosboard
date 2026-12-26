@@ -352,7 +352,7 @@ func TestPolicyProposalReusesExistingPresetTargetList(t *testing.T) {
 	server.policy = manager
 
 	previewID := server.saveApplicationPresetPreview(applicationPresetPreview{
-		DeviceID: device.device.ID, PresetID: "fixture", Domain: content, URL: "https://preset.example.test/fixture.yaml",
+		DeviceID: device.device.ID, PresetID: "fixture", Domain: content,
 		ExpiresAt: time.Now().UTC().Add(time.Minute),
 	})
 	proposal, err := server.preparePolicyPlanProposal(ctx, device, &policyPlanProposalPayload{
@@ -435,7 +435,7 @@ func TestPolicyProposalAppliesNewPresetTargetLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	previewID := server.saveApplicationPresetPreview(applicationPresetPreview{
-		DeviceID: device.device.ID, PresetID: "fixture", Domain: domainContent, IP: ipContent, URL: "https://preset.example.test/fixture.yaml",
+		DeviceID: device.device.ID, PresetID: "fixture", Domain: domainContent, IP: ipContent,
 		ExpiresAt: time.Now().UTC().Add(time.Minute),
 	})
 	router := &proposalPolicyRouter{objects: make(map[routeros.MutationMenu]map[string]routeros.RouterOSObject), order: make(map[routeros.MutationMenu][]string)}
@@ -565,7 +565,7 @@ func TestAccessRuleEditCanAddPresetTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	previewID := server.saveApplicationPresetPreview(applicationPresetPreview{
-		DeviceID: device.device.ID, PresetID: "fixture", Domain: previewContent, URL: "https://preset.example.test/fixture.yaml", ExpiresAt: time.Now().UTC().Add(time.Minute),
+		DeviceID: device.device.ID, PresetID: "fixture", Domain: previewContent, ExpiresAt: time.Now().UTC().Add(time.Minute),
 	})
 	waitJob := func(jobID string) {
 		t.Helper()
@@ -607,5 +607,118 @@ func TestAccessRuleEditCanAddPresetTarget(t *testing.T) {
 	waitJob(updated.JobID)
 	if _, err := device.repository.GetTargetList(ctx, "preset:fixture:domain"); err != nil {
 		t.Fatalf("application target was not committed after editing the access rule: %v", err)
+	}
+}
+
+func TestPresetSourceSwitchIsReviewedBeforeItReplacesRules(t *testing.T) {
+	server, storage := newPolicyV2APIServer(t)
+	defer storage.Close()
+	ctx := context.Background()
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/plain")
+		switch request.URL.Path {
+		case "/old.yaml":
+			_, _ = writer.Write([]byte("DOMAIN-SUFFIX,old.example\nIP-CIDR,203.0.113.0/24\n"))
+		case "/site.yaml":
+			_, _ = writer.Write([]byte("DOMAIN-SUFFIX,new.example\n"))
+		case "/ip.yaml":
+			_, _ = writer.Write([]byte("IP-CIDR,198.51.100.0/24\nIP-CIDR,2001:db8::/32\n"))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer upstream.Close()
+	dialer := &net.Dialer{}
+	server.sourceFetcher = policy.NewSourceFetcher(policy.FetcherOptions{
+		Resolver: targetListTestResolver{},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, strings.TrimPrefix(upstream.URL, "https://"))
+		},
+		TLSConfig: &tls.Config{InsecureSkipVerify: true}, // test server uses a localhost certificate.
+	})
+	device, ok := server.resolvePolicyDevice(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?device=edge", nil))
+	if !ok {
+		t.Fatal("failed to resolve test policy device")
+	}
+	kinds := []string{policy.KindDomain, policy.KindIP}
+	preview := func() string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/application-presets/fixture/preview?device=edge", nil))
+		var payload struct {
+			PreviewID string `json:"previewId"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.PreviewID == "" {
+			t.Fatalf("preview status=%d body=%s", response.Code, response.Body.String())
+		}
+		return payload.PreviewID
+	}
+	propose := func() (*policyv2.PolicyProposal, error) {
+		t.Helper()
+		return server.preparePolicyPlanProposal(ctx, device, &policyPlanProposalPayload{
+			PresetSelections: []policyPlanPresetSelection{{PresetID: "fixture", PreviewID: preview(), RequestedKinds: kinds}},
+		})
+	}
+
+	server.SetApplicationPresetRegistry(applicationpreset.New([]applicationpreset.ApplicationPreset{{ID: "fixture", Name: "Fixture", RuleURL: "https://preset.example.test/old.yaml"}}))
+	proposal, err := propose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := device.repository.GetDeviceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := device.repository.CommitPolicyProposal(ctx, *proposal, state.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+
+	server.SetApplicationPresetRegistry(applicationpreset.New([]applicationpreset.ApplicationPreset{{ID: "fixture", Name: "Fixture", RuleURL: "https://preset.example.test/site.yaml", IPURL: "https://preset.example.test/ip.yaml"}}))
+	proposal, err = propose()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(proposal.TargetLists) != 2 {
+		t.Fatalf("source switch proposed %d lists, want both kinds", len(proposal.TargetLists))
+	}
+	stored, err := device.repository.GetTargetList(ctx, "preset:fixture:domain")
+	if err != nil || stored.URL != "https://preset.example.test/old.yaml" {
+		t.Fatalf("proposing the switch already changed the stored list: %#v, err=%v", stored, err)
+	}
+
+	state, err = device.repository.GetDeviceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := device.repository.CommitPolicyProposal(ctx, *proposal, state.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]struct {
+		url   string
+		rules []string
+	}{
+		"preset:fixture:domain": {"https://preset.example.test/site.yaml", []string{"new.example"}},
+		"preset:fixture:ip":     {"https://preset.example.test/ip.yaml", []string{"198.51.100.0/24", "2001:db8::/32"}},
+	} {
+		target, err := device.repository.GetTargetList(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, _, err := device.repository.ListTargetListRules(ctx, target.PendingVersionID, policyv2.RuleQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, len(rules))
+		for index, rule := range rules {
+			got[index] = rule.Domain
+		}
+		sort.Strings(got)
+		if target.URL != want.url || strings.Join(got, ",") != strings.Join(want.rules, ",") {
+			t.Fatalf("%s after switch: url=%s rules=%v, want %#v", id, target.URL, got, want)
+		}
+	}
+
+	if _, err := propose(); err == nil {
+		t.Fatal("lists already on the current source must not be proposed again")
 	}
 }

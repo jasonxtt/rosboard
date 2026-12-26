@@ -1,43 +1,86 @@
 // Command generate_application_catalog creates the checked-in application
-// preset manifest from Blackmatrix7's ios_rule_script rule/Clash tree.
+// preset manifest from local checkouts of the two upstream rule repositories:
 //
-// It intentionally uses the Git tree API only at generation time. rosboard
-// embeds the resulting manifest and never crawls GitHub while serving the UI.
+//	git clone --depth 1 -b meta https://github.com/MetaCubeX/meta-rules-dat.git
+//	git clone --depth 1 https://github.com/blackmatrix7/ios_rule_script.git
+//	go run ./tools -meta <meta-rules-dat> -bm7 <ios_rule_script>
+//
+// Blackmatrix7 defines the preset list, so preset IDs stay stable for rules
+// that already reference them. MetaCubeX supplies the content wherever it has
+// an equivalent list. rosboard embeds the resulting manifest and never crawls
+// GitHub while serving the UI.
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
+	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
+
+	"rosboard/internal/policy"
 )
 
 const (
-	defaultTreeURL = "https://api.github.com/repos/blackmatrix7/ios_rule_script/git/trees/master?recursive=1"
-	defaultOutput  = "internal/applicationpreset/catalog.json"
-)
+	defaultOutput = "internal/applicationpreset/catalog.json"
 
-type gitTree struct {
-	Tree []struct {
-		Path string `json:"path"`
-		Type string `json:"type"`
-	} `json:"tree"`
-}
+	bm7Directory      = "rule/Clash/"
+	metaSiteDirectory = "geo/geosite/classical/"
+	metaIPDirectory   = "geo/geoip/classical/"
+)
 
 type catalogEntry struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Category string   `json:"category"`
 	Aliases  []string `json:"aliases,omitempty"`
-	RulePath string   `json:"rulePath"`
+	// RulePath is the domain list, and the IP list too unless IPPath is set.
+	RulePath string `json:"rulePath"`
+	IPPath   string `json:"ipPath,omitempty"`
+	// Incomplete marks presets whose full upstream list exceeds the source
+	// limits, leaving only the partial base file.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
+
+// metaNameByID maps presets to a MetaCubeX geosite list with another name.
+var metaNameByID = map[string]string{
+	"abematv":          "abema",
+	"advertising":      "category-ads-all",
+	"advertisinglite":  "category-ads-all",
+	"amazonprimevideo": "primevideo",
+	"appledev":         "apple-dev",
+	"appletv":          "apple-tvplus",
+	"bardai":           "google-gemini",
+	"battle":           "blizzard",
+	"bilibiliintl":     "biliintl",
+	"claude":           "anthropic",
+	"cryptocurrency":   "category-cryptocurrency",
+	"ehgallery":        "ehentai",
+	"epic":             "epicgames",
+	"game":             "category-games",
+	"gaode":            "amap",
+	"gemini":           "google-gemini",
+	"globalscholar":    "category-scholar-!cn",
+	"huluusa":          "hulu",
+	"jingdong":         "jd",
+	"nivodtv":          "mudvod",
+	"pchometw":         "pchome",
+	"scholar":          "category-scholar-!cn",
+	"shijichaoxing":    "chaoxing",
+	"ubi":              "ubisoft",
+	"wikipedia":        "wikimedia",
+	"xiecheng":         "ctrip",
+}
+
+// metaIPNames are the application lists in MetaCubeX geoip; the rest are
+// countries.
+var metaIPNames = map[string]bool{"cloudflare": true, "cloudfront": true, "facebook": true, "fastly": true, "google": true, "netflix": true, "telegram": true, "twitter": true}
 
 var categoryByID = map[string]string{
 	"115":               "服务",
@@ -91,16 +134,15 @@ var aliasesByID = map[string][]string{
 }
 
 func main() {
-	treeURL := flag.String("tree-url", defaultTreeURL, "bm7 git tree API URL")
-	input := flag.String("input", "", "read a previously downloaded tree JSON instead of fetching")
+	metaRoot := flag.String("meta", "", "meta-rules-dat checkout (meta branch)")
+	bm7Root := flag.String("bm7", "", "ios_rule_script checkout")
 	output := flag.String("output", defaultOutput, "catalog output path")
 	flag.Parse()
-
-	data, err := readTree(*treeURL, *input)
-	if err != nil {
-		fail(err)
+	if *metaRoot == "" || *bm7Root == "" {
+		fail(errors.New("both -meta and -bm7 checkouts are required"))
 	}
-	entries, err := buildCatalog(data)
+
+	entries, err := buildCatalog(os.DirFS(*metaRoot), os.DirFS(*bm7Root))
 	if err != nil {
 		fail(err)
 	}
@@ -112,51 +154,22 @@ func main() {
 	if err := os.WriteFile(*output, encoded, 0o644); err != nil {
 		fail(err)
 	}
-	fmt.Printf("wrote %d application presets to %s\n", len(entries), *output)
+	fmt.Printf("wrote %d application presets to %s\n", len(entries), filepath.Clean(*output))
 }
 
-func readTree(treeURL, input string) ([]byte, error) {
-	if strings.TrimSpace(input) != "" {
-		return os.ReadFile(input)
-	}
-	client := &http.Client{Timeout: 45 * time.Second}
-	request, err := http.NewRequest(http.MethodGet, treeURL, nil)
+func buildCatalog(meta, bm7 fs.FS) ([]catalogEntry, error) {
+	files, err := fs.Glob(bm7, bm7Directory+"*/*.yaml")
 	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "rosboard-application-catalog-generator")
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return nil, fmt.Errorf("tree API returned %s: %s", response.Status, strings.TrimSpace(string(body)))
-	}
-	return io.ReadAll(response.Body)
-}
-
-func buildCatalog(data []byte) ([]catalogEntry, error) {
-	var tree gitTree
-	if err := json.Unmarshal(data, &tree); err != nil {
 		return nil, err
 	}
 	filesByDirectory := make(map[string][]string)
-	for _, item := range tree.Tree {
-		if item.Type != "blob" || !strings.HasPrefix(item.Path, "rule/Clash/") || !strings.HasSuffix(item.Path, ".yaml") {
-			continue
-		}
-		relative := strings.TrimPrefix(item.Path, "rule/Clash/")
+	for _, file := range files {
+		relative := strings.TrimPrefix(file, bm7Directory)
 		directory := path.Dir(relative)
-		if directory == "." || strings.Contains(directory, "/") {
-			continue
-		}
 		filesByDirectory[directory] = append(filesByDirectory[directory], relative)
 	}
 	if len(filesByDirectory) == 0 {
-		return nil, fmt.Errorf("tree contains no rule/Clash YAML files")
+		return nil, fmt.Errorf("checkout contains no rule/Clash YAML files")
 	}
 
 	directories := make([]string, 0, len(filesByDirectory))
@@ -169,7 +182,6 @@ func buildCatalog(data []byte) ([]catalogEntry, error) {
 	for _, directory := range directories {
 		files := filesByDirectory[directory]
 		sort.Strings(files)
-		rulePath := chooseRulePath(directory, files)
 		name := displayNameByID[directory]
 		if name == "" {
 			name = directory
@@ -183,12 +195,97 @@ func buildCatalog(data []byte) ([]catalogEntry, error) {
 		if usedIDs[id] > 1 {
 			id = fmt.Sprintf("%s-%d", id, usedIDs[id])
 		}
-		entries = append(entries, catalogEntry{
-			ID: id, Name: name, Category: category,
-			Aliases: aliasesByID[directory], RulePath: "rule/Clash/" + rulePath,
-		})
+		entry := catalogEntry{ID: id, Name: name, Category: category, Aliases: aliasesByID[directory]}
+		if err := chooseSources(&entry, meta, bm7, directory, files); err != nil {
+			return nil, fmt.Errorf("%s: %w", id, err)
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+// chooseSources picks the rule files for one preset by content.
+func chooseSources(entry *catalogEntry, meta, bm7 fs.FS, directory string, files []string) error {
+	bm7Path := bm7Directory + chooseRulePath(directory, files)
+	bm7Domains, bm7IPs, err := loadRules(bm7, bm7Path)
+	if err != nil {
+		return err
+	}
+	// Very large Blackmatrix7 lists leave most domains out of the base file and
+	// ship them as _Domain; only _Classical has the whole list in a form the
+	// source parser reads.
+	incomplete := false
+	base := strings.TrimSuffix(bm7Path, ".yaml")
+	if _, err := fs.Stat(bm7, base+"_Domain.yaml"); err == nil {
+		domains, ips, err := loadRules(bm7, base+"_Classical.yaml")
+		if err != nil {
+			return err
+		}
+		if len(domains) > len(bm7Domains) {
+			bm7Path, bm7Domains, bm7IPs = base+"_Classical.yaml", domains, ips
+		} else {
+			incomplete = true
+		}
+	}
+
+	metaPath, err := chooseMetaPath(entry.ID, meta)
+	if err != nil {
+		return err
+	}
+	entry.RulePath = bm7Path
+	if metaPath != "" {
+		entry.RulePath = metaPath
+		if len(bm7IPs) > 0 {
+			entry.IPPath = bm7Path
+		}
+	} else {
+		entry.Incomplete = incomplete
+	}
+	if metaIPNames[entry.ID] {
+		if _, ips, err := loadRules(meta, metaIPDirectory+entry.ID+".yaml"); err != nil {
+			return err
+		} else if len(ips) > 0 {
+			entry.IPPath = metaIPDirectory + entry.ID + ".yaml"
+		}
+	}
+	return nil
+}
+
+// chooseMetaPath returns the MetaCubeX domain list for a preset, or "" when
+// MetaCubeX has none and Blackmatrix7 is used instead.
+func chooseMetaPath(id string, meta fs.FS) (string, error) {
+	name, mapped := metaNameByID[id]
+	if !mapped {
+		name = id
+	}
+	metaPath := metaSiteDirectory + name + ".yaml"
+	domains, _, err := loadRules(meta, metaPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && !mapped {
+			return "", nil
+		}
+		return "", err
+	}
+	if len(domains) == 0 {
+		return "", nil
+	}
+	return metaPath, nil
+}
+
+// loadRules reads one file with the parser rosboard uses at runtime, so a list
+// rosboard would reject (too large, or in another format) counts as empty.
+func loadRules(root fs.FS, name string) (domains, ips []policy.ParsedRule, err error) {
+	body, err := fs.ReadFile(root, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if parsed, err := policy.ParseClashYAML(body); err == nil {
+		domains = parsed.Rules
+	}
+	if parsed, err := policy.ParseClashYAMLIP(body); err == nil {
+		ips = parsed.Rules
+	}
+	return domains, ips, nil
 }
 
 func stableID(value string) string {
