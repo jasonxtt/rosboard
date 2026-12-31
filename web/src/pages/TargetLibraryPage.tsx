@@ -14,10 +14,12 @@ import { SegTabs } from '../ui/SegTabs'
 import { Skeleton } from '../ui/Skeleton'
 import { toast } from '../ui/toastStore'
 import { Tooltip } from '../ui/Tooltip'
-import { refreshTargetList } from '../features/policy/canonical'
+import { outdatedPresetTargets, planPresetSourceSwitch, refreshTargetList, ruleSourceName, type PlanEnvelope } from '../features/policy/canonical'
+import { useApplicationPresets } from '../features/policy/applicationPresets'
 import { deleteTargetListEntry, fetchTargetListEntries, jobIdOf, type TargetListEntry } from '../features/policy/api'
 import { JobProgress } from '../features/policy/ui/JobProgress'
 import { Notice } from '../features/policy/ui/Notice'
+import { PlanReviewModal } from '../features/policy/ui/PlanReview'
 import { RulesViewerModal } from '../features/policy/ui/RulesViewerModal'
 import { TargetListModal } from '../features/policy/ui/TargetListModal'
 import { kindLabel, scheduleLabel, sourceTypeLabel, targetState } from '../features/policy/ui/labels'
@@ -55,6 +57,9 @@ export default function TargetLibraryPage({ kind }: { kind?: 'domain' | 'ip' } =
   const [viewing, setViewing] = useState<TargetListEntry | null>(null)
   const [deleting, setDeleting] = useState<TargetListEntry | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const { presets } = useApplicationPresets()
+  const [switching, setSwitching] = useState(false)
+  const [switchPlan, setSwitchPlan] = useState<PlanEnvelope | null>(null)
 
   const load = useCallback(
     async (silent: boolean) => {
@@ -91,6 +96,22 @@ export default function TargetLibraryPage({ kind }: { kind?: 'domain' | 'ip' } =
   }, [entries, filter, query])
   const [showUnusedPresets, setShowUnusedPresets] = useState(false)
   const tableRows = showUnusedPresets ? [...partition.rows, ...partition.hiddenPresets] : partition.rows
+
+  const outdatedPresets = useMemo(() => outdatedPresetTargets(entries ?? [], presets), [entries, presets])
+
+  const reviewSourceSwitch = async () => {
+    if (switching) return
+    setSwitching(true)
+    try {
+      const { envelope, failed } = await planPresetSourceSwitch(selectedDeviceId, outdatedPresets)
+      if (failed.length) toast(`以下预设的新来源暂时读取失败，本次未包含：${failed.join('、')}`, { tone: 'err' })
+      setSwitchPlan(envelope)
+    } catch (error) {
+      toast(errorMessage(error, '变更计划生成失败'), { tone: 'err' })
+    } finally {
+      setSwitching(false)
+    }
+  }
 
   const trackJob = (result: { jobId?: string; job?: { id: string } }, label: string, successMessage: string): boolean => {
     const id = jobIdOf(result)
@@ -155,7 +176,7 @@ export default function TargetLibraryPage({ kind }: { kind?: 'domain' | 'ip' } =
           <strong>{entry.name}</strong>
           <span className="pol-tl-badges">
             <Badge tone="neutral">{sourceTypeLabel(entry.sourceType)}</Badge>
-            {entry.sourceType === 'preset' ? <Badge tone="accent">预设</Badge> : null}
+            {entry.sourceType === 'preset' ? <Badge tone="accent">{ruleSourceName(entry.url) || '预设'}</Badge> : null}
             {!entry.enabled ? <Badge tone="neutral">已停用</Badge> : null}
           </span>
         </div>
@@ -333,6 +354,16 @@ export default function TargetLibraryPage({ kind }: { kind?: 'domain' | 'ip' } =
         </Notice>
       ) : null}
 
+      {outdatedPresets.length ? (
+        <Notice tone="info" title={`${outdatedPresets.length} 个预设列表有更准确的规则来源`} action={
+          <button type="button" className="link-button" disabled={switching} onClick={() => void reviewSourceSwitch()}>
+            {switching ? '正在读取新规则…' : '查看变更计划'}
+          </button>
+        }>
+          {outdatedPresets.map((entry) => entry.name).join('、')}。确认变更计划后才会切换，在此之前继续使用原来的规则。
+        </Notice>
+      ) : null}
+
       <Card>
         <div className="pol-tl-toolbar">
           {kind ? null : <SegTabs
@@ -380,6 +411,19 @@ export default function TargetLibraryPage({ kind }: { kind?: 'domain' | 'ip' } =
           }}
         />
       ) : null}
+
+      <PlanReviewModal
+        open={switchPlan !== null}
+        deviceID={selectedDeviceId}
+        envelope={switchPlan}
+        onClose={() => setSwitchPlan(null)}
+        onRepreview={() => void reviewSourceSwitch()}
+        onApplied={async () => {
+          setSwitchPlan(null)
+          toast('预设规则来源已切换')
+          await load(true)
+        }}
+      />
 
       {viewing ? <RulesViewerModal deviceID={selectedDeviceId} target={viewing} onClose={() => setViewing(null)} /> : null}
 

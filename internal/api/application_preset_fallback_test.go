@@ -19,7 +19,7 @@ import (
 	"rosboard/internal/policyv2"
 )
 
-const testBlackmatrixRulePath = "rule/Clash/Fixture/Fixture.yaml"
+const testMetaRulePath = "geo/geosite/classical/fixture.yaml"
 
 type applicationPresetFetchHarness struct {
 	server         *httptest.Server
@@ -114,10 +114,10 @@ func (r applicationPresetResolver) LookupNetIP(_ context.Context, _, host string
 	}
 }
 
-func blackmatrixTestPreset() applicationpreset.ApplicationPreset {
+func metaTestPreset() applicationpreset.ApplicationPreset {
 	return applicationpreset.ApplicationPreset{
-		ID: "fixture", Name: "Fixture", Category: "测试", RulePath: testBlackmatrixRulePath,
-		RuleURL: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/" + testBlackmatrixRulePath,
+		ID: "fixture", Name: "Fixture", Category: "测试", RulePath: testMetaRulePath,
+		RuleURL: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/" + testMetaRulePath,
 	}
 }
 
@@ -171,8 +171,8 @@ func TestApplicationPresetUsesCDNFallbackOnlyForRetryablePrimaryFailures(t *test
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			harness := newApplicationPresetFetchHarness(t, test.primaryMode, test.primaryStatus, http.StatusOK, test.wantPrimaryBody, validBody)
-			server := newPresetFallbackAPIServer(t, harness, blackmatrixTestPreset())
-			response := presetPreviewRequest(t, server, blackmatrixTestPreset())
+			server := newPresetFallbackAPIServer(t, harness, metaTestPreset())
+			response := presetPreviewRequest(t, server, metaTestPreset())
 			if response.Code != test.wantStatus {
 				t.Fatalf("preview status=%d body=%s, want %d", response.Code, response.Body.String(), test.wantStatus)
 			}
@@ -187,7 +187,7 @@ func TestApplicationPresetUsesCDNFallbackOnlyForRetryablePrimaryFailures(t *test
 func TestApplicationPresetFallbackKeepsCanonicalGitHubProvenance(t *testing.T) {
 	validBody := []byte("DOMAIN-SUFFIX,cdn.example\n")
 	harness := newApplicationPresetFetchHarness(t, "network", http.StatusOK, http.StatusOK, validBody, validBody)
-	preset := blackmatrixTestPreset()
+	preset := metaTestPreset()
 	server := newPresetFallbackAPIServer(t, harness, preset)
 	previewResponse := presetPreviewRequest(t, server, preset)
 	if previewResponse.Code != http.StatusOK {
@@ -243,8 +243,8 @@ func TestApplicationPresetFallbackRequiresCanonicalBuiltInURL(t *testing.T) {
 func TestApplicationPresetCDNFailureIsSafeAndClear(t *testing.T) {
 	validBody := []byte("DOMAIN-SUFFIX,cdn.example\n")
 	harness := newApplicationPresetFetchHarness(t, "", http.StatusServiceUnavailable, http.StatusServiceUnavailable, validBody, validBody)
-	server := newPresetFallbackAPIServer(t, harness, blackmatrixTestPreset())
-	response := presetPreviewRequest(t, server, blackmatrixTestPreset())
+	server := newPresetFallbackAPIServer(t, harness, metaTestPreset())
+	response := presetPreviewRequest(t, server, metaTestPreset())
 	if response.Code != http.StatusBadGateway {
 		t.Fatalf("CDN failure status=%d body=%s", response.Code, response.Body.String())
 	}

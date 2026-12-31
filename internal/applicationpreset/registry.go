@@ -11,15 +11,18 @@ import (
 	"strings"
 )
 
+// Built-in presets only read rule files below rulePathPrefix of
+// MetaCubeX/meta-rules-dat.
 const (
-	rawRuleBaseURL = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/"
-	cdnRuleBaseURL = "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/"
+	rulePathPrefix = "geo/"
+	rawRuleBase    = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/"
+	cdnRuleBase    = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/"
 )
 
-// catalogJSON is generated from Blackmatrix7's Clash tree by
-// tools/generate_application_catalog.go. Keeping relative paths in the
-// catalog makes the runtime independent of the GitHub API and lets the
-// selector fetch only the YAML chosen by the user.
+// catalogJSON is maintained by hand and verified by
+// tools/check_application_catalog.go. Keeping relative paths in the catalog
+// makes the runtime independent of the GitHub API and lets the selector fetch
+// only the YAML chosen by the user.
 //
 //go:embed catalog.json
 var catalogJSON []byte
@@ -32,32 +35,42 @@ type ApplicationPreset struct {
 	Category string   `json:"category,omitempty"`
 	Aliases  []string `json:"aliases,omitempty"`
 	RulePath string   `json:"rulePath,omitempty"`
-	RuleURL  string   `json:"ruleURL"`
+	// RuleURL holds the domain rules, and the IP rules too unless IPURL is set.
+	RuleURL string `json:"ruleURL"`
+	IPPath  string `json:"ipPath,omitempty"`
+	IPURL   string `json:"ipURL,omitempty"`
+}
+
+// URLForKind returns the upstream file a preset's domain or IP list comes from.
+func (preset ApplicationPreset) URLForKind(kind string) string {
+	if kind == "ip" && preset.IPURL != "" {
+		return preset.IPURL
+	}
+	return preset.RuleURL
 }
 
 // CDNRuleURL returns the only supported transport fallback for a built-in
-// preset. The canonical RuleURL remains the Blackmatrix7 GitHub URL; callers
-// must use the returned URL only for a retry, never as provenance.
-func CDNRuleURL(preset ApplicationPreset) (string, bool) {
-	rulePath, ok := trustedRulePath(preset.RulePath)
-	if !ok || preset.RuleURL != rawRuleURL(rulePath) {
+// preset file. The GitHub URL remains canonical; callers must use the returned
+// URL only for a retry, never as provenance.
+func CDNRuleURL(ruleURL string) (string, bool) {
+	rulePath, ok := strings.CutPrefix(ruleURL, rawRuleBase)
+	if !ok || !trustedRulePath(rulePath) {
 		return "", false
 	}
-	return cdnRuleBaseURL + rulePath, true
+	return cdnRuleBase + rulePath, true
 }
 
-func trustedRulePath(rawPath string) (string, bool) {
-	rulePath := strings.TrimSpace(rawPath)
-	if rulePath == "" || strings.HasPrefix(rulePath, "/") || !strings.HasPrefix(rulePath, "rule/Clash/") || !strings.HasSuffix(rulePath, ".yaml") {
-		return "", false
+func trustedRulePath(rulePath string) bool {
+	if !strings.HasPrefix(rulePath, rulePathPrefix) || !strings.HasSuffix(rulePath, ".yaml") {
+		return false
 	}
 	for _, segment := range strings.Split(rulePath, "/") {
 		decoded, err := url.PathUnescape(segment)
 		if err != nil || decoded != segment || segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, `\\?#`) {
-			return "", false
+			return false
 		}
 	}
-	return rulePath, true
+	return true
 }
 
 type Registry struct {
@@ -95,7 +108,10 @@ func New(presets []ApplicationPreset) *Registry {
 			preset.Category = "其他"
 		}
 		if preset.RuleURL == "" && preset.RulePath != "" {
-			preset.RuleURL = rawRuleURL(preset.RulePath)
+			preset.RuleURL = rawRuleBase + preset.RulePath
+		}
+		if preset.IPURL == "" && preset.IPPath != "" {
+			preset.IPURL = rawRuleBase + preset.IPPath
 		}
 		preset.Aliases = normalizeAliases(preset.Aliases, preset.Name, preset.ID)
 		seen[preset.ID] = true
@@ -103,10 +119,6 @@ func New(presets []ApplicationPreset) *Registry {
 	}
 	sort.Slice(result.presets, func(i, j int) bool { return result.presets[i].ID < result.presets[j].ID })
 	return result
-}
-
-func rawRuleURL(path string) string {
-	return rawRuleBaseURL + strings.TrimPrefix(strings.TrimSpace(path), "/")
 }
 
 func normalizeAliases(values []string, name, id string) []string {
