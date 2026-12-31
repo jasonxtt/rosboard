@@ -600,6 +600,12 @@
     "rulePath": "geo/geosite/classical/geolocation-cn.yaml"
   },
   {
+    "id": "chinamedia",
+    "name": "ChinaMedia",
+    "category": "其他",
+    "rulePath": "geo/geosite/classical/category-media-cn.yaml"
+  },
+  {
     "id": "chinamobile",
     "name": "ChinaMobile",
     "category": "其他",
@@ -2669,6 +2675,12 @@
     "name": "iQIYI",
     "category": "其他",
     "rulePath": "geo/geosite/classical/iqiyi.yaml"
+  },
+  {
+    "id": "iqiyiintl",
+    "name": "iQIYIIntl",
+    "category": "其他",
+    "rulePath": "geo/geosite/classical/iqiyi@!cn.yaml"
   },
   {
     "id": "ifanr",
