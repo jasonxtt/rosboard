@@ -103,7 +103,7 @@ export type TargetListPreview = {
   size?: number
 }
 
-export type ApplicationPreset = { id: string; name: string; category?: string; aliases: string[]; rulePath?: string; ruleURL: string; ipURL?: string; incomplete?: boolean }
+export type ApplicationPreset = { id: string; name: string; category?: string; aliases: string[]; rulePath?: string; ruleURL: string; ipURL?: string }
 export type ApplicationPresetSelection = { presetId: string; previewId: string; requestedKinds: Array<'domain' | 'ip'> }
 export type PresetPreview = {
   previewId: string
@@ -720,7 +720,7 @@ function parseApplicationPresets(value: unknown): ApplicationPreset[] {
   if (!Array.isArray(rawPresets)) throw new CanonicalPolicyError('服务返回了无效的应用预设目录', 200, 'invalid_catalog', value)
   return rawPresets.map((item) => {
     const object = objectValue(item)
-    return { id: stringValue(object.id), name: stringValue(object.name), category: stringValue(object.category) || undefined, aliases: stringArray(object.aliases), rulePath: stringValue(object.rulePath) || undefined, ruleURL: stringValue(object.ruleURL), ipURL: stringValue(object.ipURL) || undefined, incomplete: booleanValue(object.incomplete) }
+    return { id: stringValue(object.id), name: stringValue(object.name), category: stringValue(object.category) || undefined, aliases: stringArray(object.aliases), rulePath: stringValue(object.rulePath) || undefined, ruleURL: stringValue(object.ruleURL), ipURL: stringValue(object.ipURL) || undefined }
   })
 }
 
@@ -736,12 +736,12 @@ export function ruleSourceName(url: string | undefined): string {
   return ''
 }
 
-/** In-use preset lists still read from a source the catalog has since replaced. */
+/** In-use preset lists for which the catalog now has another source; an IP list without an IP source has no replacement. */
 export function outdatedPresetTargets<T extends TargetList>(targets: T[], presets: ApplicationPreset[]): T[] {
   const byID = new Map(presets.map((preset) => [preset.id, preset]))
   return targets.filter((target) => {
     const preset = target.sourceType === 'preset' && !target.pendingDeletion ? byID.get(target.presetId ?? '') : undefined
-    return preset !== undefined && target.usage.routingRuleCount + target.usage.accessRuleCount > 0 && target.url !== presetRuleURL(preset, target.kind)
+    return preset !== undefined && (target.kind === 'domain' || Boolean(preset.ipURL)) && target.usage.routingRuleCount + target.usage.accessRuleCount > 0 && target.url !== presetRuleURL(preset, target.kind)
   })
 }
 

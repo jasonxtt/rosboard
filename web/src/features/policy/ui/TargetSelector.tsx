@@ -6,7 +6,6 @@ import { Select } from '../../../ui/inputs'
 import { useApplicationPresets } from '../applicationPresets'
 import {
   previewApplicationPreset,
-  ruleSourceName,
   type ApplicationPreset,
   type ApplicationPresetSelection,
   type PresetPreview,
@@ -32,12 +31,17 @@ function selectedKindsForPreset(selectedIDs: string[], presetID: string): Preset
 function presetPresentationsFor(presets: ApplicationPreset[], selectedIDs: string[], previews: Record<string, PresetPreview>): PresetPresentation[] {
   return presets
     .filter((preset) => selectedKindsForPreset(selectedIDs, preset.id).length > 0)
-    .map((preset) => ({
-      presetId: preset.id,
-      name: preset.name,
-      previewId: previews[preset.id]?.previewId ?? '',
-      requestedKinds: selectedKindsForPreset(selectedIDs, preset.id),
-    }))
+    .map((preset) => {
+      const preview = previews[preset.id]
+      return {
+        presetId: preset.id,
+        name: preset.name,
+        previewId: preview?.previewId ?? '',
+        // A list already in use may be of a kind the preset no longer provides; it is kept as is, not requested again.
+        requestedKinds: selectedKindsForPreset(selectedIDs, preset.id).filter((kind) => !preview || preview[kind].validRules > 0),
+      }
+    })
+    .filter((presentation) => presentation.requestedKinds.length > 0)
 }
 
 type TargetSelectorProps = {
@@ -63,7 +67,15 @@ export function TargetSelector({ deviceID, targetLists, selectedIDs, onChange, o
   const [showPresets, setShowPresets] = useState(false)
   const [openPresetID, setOpenPresetID] = useState<string | null>(null)
 
-  const ordinaryTargets = useMemo(() => targetLists.filter((target) => target.sourceType !== 'preset' && !target.pendingDeletion), [targetLists])
+  // An in-use list whose preset left the catalog has no preset card; keep it here so it can still be unselected.
+  const ordinaryTargets = useMemo(() => {
+    const presetIDs = new Set(presets.map((preset) => preset.id))
+    return targetLists.filter((target) => {
+      if (target.pendingDeletion) return false
+      if (target.sourceType !== 'preset') return true
+      return presets.length > 0 && !presetIDs.has(target.presetId ?? '') && target.usage.routingRuleCount + target.usage.accessRuleCount > 0
+    })
+  }, [presets, targetLists])
   const domainTargets = ordinaryTargets.filter((target) => target.kind !== 'ip')
   const ipTargets = ordinaryTargets.filter((target) => target.kind === 'ip')
   const categories = useMemo(() => Array.from(new Set(presets.map((preset) => preset.category).filter(Boolean) as string[])).sort(), [presets])
@@ -232,9 +244,8 @@ export function TargetSelector({ deviceID, targetLists, selectedIDs, onChange, o
                   <button type="button" className="pol-preset-body" disabled={Boolean(presetLoading)} onClick={() => void togglePresetBody(preset)}>
                     <strong>{preset.name}</strong>
                     <small>
-                      {[preset.category || '其他', preset.id, ruleSourceName(preset.ruleURL)].filter(Boolean).join(' · ')}
+                      {preset.category || '其他'} · {preset.id}
                     </small>
-                    {preset.incomplete ? <small className="pol-preset-incomplete">上游列表过大，仅含部分规则</small> : null}
                     <small>{choice ? '已选择，可调整规则类型' : '点击选择此应用'}</small>
                   </button>
                   <div className="pol-preset-tail">
@@ -266,7 +277,7 @@ export function TargetSelector({ deviceID, targetLists, selectedIDs, onChange, o
                           <input
                             type="checkbox"
                             checked={selectedKinds.includes('domain')}
-                            disabled={Boolean(preview && preview.domain.validRules === 0) || Boolean(presetLoading)}
+                            disabled={Boolean(preview && preview.domain.validRules === 0 && !selectedKinds.includes('domain')) || Boolean(presetLoading)}
                             onChange={() => void togglePresetKind(preset, 'domain')}
                           />
                           域名{preview ? `（${formatCount(preview.domain.validRules)} 条）` : ''}
@@ -275,7 +286,7 @@ export function TargetSelector({ deviceID, targetLists, selectedIDs, onChange, o
                           <input
                             type="checkbox"
                             checked={selectedKinds.includes('ip')}
-                            disabled={Boolean(preview && preview.ip.validRules === 0) || Boolean(presetLoading)}
+                            disabled={Boolean(preview && preview.ip.validRules === 0 && !selectedKinds.includes('ip')) || Boolean(presetLoading)}
                             onChange={() => void togglePresetKind(preset, 'ip')}
                           />
                           IP{preview ? `（${formatCount(preview.ip.validRules)} 条）` : ''}

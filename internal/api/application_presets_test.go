@@ -47,7 +47,7 @@ func TestApplicationPresetAPIListsEmbeddedCatalogForAuthenticatedRequest(t *test
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Presets) < 600 {
+	if len(payload.Presets) < 400 {
 		t.Fatalf("embedded catalog size=%d, want the full catalog", len(payload.Presets))
 	}
 	for _, preset := range payload.Presets {

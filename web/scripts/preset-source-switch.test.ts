@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { outdatedPresetTargets, planPresetSourceSwitch, presetRuleURL, ruleSourceName, type ApplicationPreset, type TargetList } from '../src/features/policy/canonical.ts'
+import { outdatedPresetTargets, planPresetSourceSwitch, ruleSourceName, type ApplicationPreset, type TargetList } from '../src/features/policy/canonical.ts'
 
 const META = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/'
 const BM7 = 'https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/'
 
 const presets: ApplicationPreset[] = [
   { id: 'claude', name: 'Claude', aliases: [], ruleURL: `${META}anthropic.yaml` },
-  { id: 'google', name: 'Google', aliases: [], ruleURL: `${META}google.yaml`, ipURL: `${BM7}Google/Google.yaml` },
+  { id: 'google', name: 'Google', aliases: [], ruleURL: `${META}google.yaml`, ipURL: `${META.replace('geosite', 'geoip')}google.yaml` },
 ]
 
 function target(presetId: string, kind: 'domain' | 'ip', url: string, overrides: Partial<TargetList> = {}): TargetList {
@@ -20,18 +20,19 @@ function target(presetId: string, kind: 'domain' | 'ip', url: string, overrides:
 test('only in-use preset lists on a replaced source need switching', () => {
   const claude = target('claude', 'domain', `${BM7}Claude/Claude.yaml`)
   const google = target('google', 'domain', `${BM7}Google/Google.yaml`)
+  const googleIP = target('google', 'ip', `${BM7}Google/Google.yaml`)
   const targets = [
     claude,
     google,
-    target('google', 'ip', `${BM7}Google/Google.yaml`),
+    googleIP,
+    target('claude', 'ip', `${BM7}Claude/Claude.yaml`),
     target('claude', 'domain', `${META}anthropic.yaml`),
     target('claude', 'domain', `${BM7}Claude/Claude.yaml`, { usage: { routingRuleCount: 0, accessRuleCount: 0 } }),
     target('claude', 'domain', `${BM7}Claude/Claude.yaml`, { pendingDeletion: true }),
     target('removed', 'domain', `${BM7}Removed/Removed.yaml`),
     target('claude', 'domain', 'https://example.test/list.yaml', { sourceType: 'url', presetId: undefined }),
   ]
-  assert.deepEqual(outdatedPresetTargets(targets, presets), [claude, google])
-  assert.equal(presetRuleURL(presets[1], 'ip'), `${BM7}Google/Google.yaml`)
+  assert.deepEqual(outdatedPresetTargets(targets, presets), [claude, google, googleIP])
   assert.equal(ruleSourceName(claude.url), 'blackmatrix7')
   assert.equal(ruleSourceName(`${META}anthropic.yaml`), 'MetaCubeX')
   assert.equal(ruleSourceName('https://example.test/list.yaml'), '')

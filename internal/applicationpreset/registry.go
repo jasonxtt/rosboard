@@ -11,31 +11,18 @@ import (
 	"strings"
 )
 
-// ruleRepository is an upstream repository built-in presets may read from. Its
-// path prefix identifies it in the catalog.
-type ruleRepository struct {
-	prefix  string
-	rawBase string
-	cdnBase string
-}
+// Built-in presets only read rule files below rulePathPrefix of
+// MetaCubeX/meta-rules-dat.
+const (
+	rulePathPrefix = "geo/"
+	rawRuleBase    = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/"
+	cdnRuleBase    = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/"
+)
 
-var ruleRepositories = []ruleRepository{
-	{
-		prefix:  "geo/",
-		rawBase: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/",
-		cdnBase: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/",
-	},
-	{
-		prefix:  "rule/Clash/",
-		rawBase: "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/",
-		cdnBase: "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/",
-	},
-}
-
-// catalogJSON is generated from the MetaCubeX and Blackmatrix7 rule trees by
-// tools/generate_application_catalog.go. Keeping relative paths in the
-// catalog makes the runtime independent of the GitHub API and lets the
-// selector fetch only the YAML chosen by the user.
+// catalogJSON is maintained by hand and verified by
+// tools/check_application_catalog.go. Keeping relative paths in the catalog
+// makes the runtime independent of the GitHub API and lets the selector fetch
+// only the YAML chosen by the user.
 //
 //go:embed catalog.json
 var catalogJSON []byte
@@ -52,8 +39,6 @@ type ApplicationPreset struct {
 	RuleURL string `json:"ruleURL"`
 	IPPath  string `json:"ipPath,omitempty"`
 	IPURL   string `json:"ipURL,omitempty"`
-	// Incomplete marks lists too large to import in full.
-	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // URLForKind returns the upstream file a preset's domain or IP list comes from.
@@ -68,17 +53,15 @@ func (preset ApplicationPreset) URLForKind(kind string) string {
 // preset file. The GitHub URL remains canonical; callers must use the returned
 // URL only for a retry, never as provenance.
 func CDNRuleURL(ruleURL string) (string, bool) {
-	for _, repository := range ruleRepositories {
-		rulePath, ok := strings.CutPrefix(ruleURL, repository.rawBase)
-		if ok && trustedRulePath(rulePath, repository.prefix) {
-			return repository.cdnBase + rulePath, true
-		}
+	rulePath, ok := strings.CutPrefix(ruleURL, rawRuleBase)
+	if !ok || !trustedRulePath(rulePath) {
+		return "", false
 	}
-	return "", false
+	return cdnRuleBase + rulePath, true
 }
 
-func trustedRulePath(rulePath, prefix string) bool {
-	if !strings.HasPrefix(rulePath, prefix) || !strings.HasSuffix(rulePath, ".yaml") {
+func trustedRulePath(rulePath string) bool {
+	if !strings.HasPrefix(rulePath, rulePathPrefix) || !strings.HasSuffix(rulePath, ".yaml") {
 		return false
 	}
 	for _, segment := range strings.Split(rulePath, "/") {
@@ -125,10 +108,10 @@ func New(presets []ApplicationPreset) *Registry {
 			preset.Category = "其他"
 		}
 		if preset.RuleURL == "" && preset.RulePath != "" {
-			preset.RuleURL = rawRuleURL(preset.RulePath)
+			preset.RuleURL = rawRuleBase + preset.RulePath
 		}
 		if preset.IPURL == "" && preset.IPPath != "" {
-			preset.IPURL = rawRuleURL(preset.IPPath)
+			preset.IPURL = rawRuleBase + preset.IPPath
 		}
 		preset.Aliases = normalizeAliases(preset.Aliases, preset.Name, preset.ID)
 		seen[preset.ID] = true
@@ -136,15 +119,6 @@ func New(presets []ApplicationPreset) *Registry {
 	}
 	sort.Slice(result.presets, func(i, j int) bool { return result.presets[i].ID < result.presets[j].ID })
 	return result
-}
-
-func rawRuleURL(rulePath string) string {
-	for _, repository := range ruleRepositories {
-		if strings.HasPrefix(rulePath, repository.prefix) {
-			return repository.rawBase + rulePath
-		}
-	}
-	return ""
 }
 
 func normalizeAliases(values []string, name, id string) []string {
