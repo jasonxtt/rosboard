@@ -101,7 +101,7 @@ function targetNamesForSummary(targetListIDs: string[], targetLists: TargetList[
     names.push(targetLists.find((target) => target.id === id)?.name ?? '目标库')
   }
   for (const presentation of presetPresentations) {
-    const kinds = presentation.requestedKinds.filter((kind) => targetListIDs.includes(`preset:${presentation.presetId}:${kind}`))
+    const kinds = (['domain', 'ip'] as const).filter((kind) => targetListIDs.includes(`preset:${presentation.presetId}:${kind}`))
     if (!kinds.length) continue
     names.push(`${presentation.name} · ${kinds.length === 2 ? '域名/IP' : kinds[0] === 'ip' ? 'IP' : '域名'}`)
     unresolvedPresets.delete(presentation.presetId)

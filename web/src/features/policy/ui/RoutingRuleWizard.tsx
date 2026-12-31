@@ -80,7 +80,7 @@ function targetNamesForReview(targetListIDs: string[], targetLists: TargetList[]
     names.push(targetLists.find((target) => target.id === id)?.name ?? '目标库')
   }
   for (const presentation of presetPresentations) {
-    const kinds = presentation.requestedKinds.filter((kind) => targetListIDs.includes(`preset:${presentation.presetId}:${kind}`))
+    const kinds = (['domain', 'ip'] as const).filter((kind) => targetListIDs.includes(`preset:${presentation.presetId}:${kind}`))
     if (!kinds.length) continue
     names.push(`${presentation.name} · ${kinds.length === 2 ? '域名/IP' : targetKindLabel(kinds[0])}`)
     unresolvedPresets.delete(presentation.presetId)
